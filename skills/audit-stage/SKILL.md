@@ -66,9 +66,16 @@ before opening files; everything it omits is listed with its reason.
    pastes it with their name — in the same entry as `base=` or a new one.
    The risk level also sets the evidence floor: above `bajo` the ledger needs a
    demonstrated limit or negative case, and at `alto` a `mutante:` per critical
-   CA whose result you **saw**. Write what you observed: `→ verde` means the
-   mutant survived and the test does not cover that behaviour, and `→ rojo
-   esperado` is a prediction, not evidence. Neither closes the stage.
+   CA whose result you **saw**. Write what you observed: `→ verde` means that
+   mutant survived. Before concluding that the test does not cover the
+   behaviour, check whether it is a **wiring** mutant (the harness injects the
+   import or symbol the mutant removed): a wiring mutant can survive while the
+   behaviour is measured. Declare it in the row's `Limitación` cell as
+   `Limitación del arnés: <name> — <what it injects> — mediciones: E-NN (rojo),
+   E-MM (verde por construcción)` and prove the behaviour with a mutant that
+   changes what the user observes. `→ rojo esperado` is a prediction, not
+   evidence. A `verde` that is not declared as wiring does not close the stage;
+   a wiring `verde` needs a behaviour mutant in red.
 
 3. Expand every CA into atomic assertions and verify
    `S-NN → CA-NN → T-NN → implementation → test → E-NN`.

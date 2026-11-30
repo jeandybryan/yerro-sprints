@@ -81,9 +81,29 @@ no instalar mutmut.
 
 El resultado que cuenta es el **observado**, no el esperado. En el ledger se
 escribe `mutante: <qué> → rojo` solo si el test falló de verdad. `→ verde` es un
-mutante que sobrevivió: dice que el test no cubre ese comportamiento. `→ rojo
-esperado` es la predicción de antes de ejecutar, y una predicción no es
-evidencia (ver §qué no cuenta).
+mutante que sobrevivió. Antes de concluir que el test no cubre el
+comportamiento, distingue el mutante de **conducta** del de **cableado**:
+
+- **conducta:** cambia lo que el usuario observa (un cálculo, una rama, una
+  salida). Si el test sigue verde, no mide esa conducta.
+- **cableado:** cambia solo cómo se conecta lo que ya se mide —quitar un
+  `import` cuando el arnés inyecta todos los nombres del SFC, romper un stub que
+  el propio arnés reemplaza—. Puede sobrevivir aunque la conducta esté bien
+  medida; el verde no es prueba de que el test no la cubra.
+
+Un verde de cableado obliga a probar un mutante de conducta antes de declarar
+que el test no mide la ruta. Cuando el arnés tenga esa propiedad, la fila del
+mutante la declara en su celda `Limitación`:
+
+```text
+Limitación del arnés: <nombre> — <qué inyecta> — mediciones: E-45 (rojo), E-46 (verde por construcción)
+```
+
+La anotación es explícita, no una inferencia del texto de la fila: el validador
+solo la acepta en la misma fila del `mutante:` y sigue exigiendo al menos un
+mutante de conducta en rojo. Si los mutantes discrepan, gana el que cambia lo
+que el usuario observa. `→ rojo esperado` es la predicción de antes de ejecutar,
+y una predicción no es evidencia (ver §qué no cuenta).
 
 ### c) Regresión funcional contra `HEAD`
 

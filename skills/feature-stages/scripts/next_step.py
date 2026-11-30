@@ -458,7 +458,11 @@ def analyze(feature_root: Path, requested: str | None = None) -> dict:
             {
                 "codigo": "VARIAS_ETAPAS_ACTIVAS",
                 "mensaje": f"{len(multiple)} etapas activas a la vez: {', '.join(sorted(multiple))}",
-                "resolucion": "dejar una en implementando/auditando por línea funcional, o anotar la razón",
+                "resolucion": (
+                    "dejar una en implementando/auditando por línea funcional, o "
+                    "elegir la etapa con --stage; la razón escrita en el índice "
+                    "no sustituye la elección"
+                ),
             }
         )
         result["state"], result["siguiente"] = DECISION, None

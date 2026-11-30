@@ -369,11 +369,15 @@ for mut_detalle, expected in (
     ("mutante: invertir separador → verde", ["verde"]),
     ("mutante: invertir separador → rojo esperado", ["esperado"]),
     ("mutante: invertir separador", ["sin resultado"]),
+    (
+        "mutante: quitar el import → verde | Limitación del arnés: el arnés inyecta el import",
+        ["cableado"],
+    ),
 ):
     checked += 1
     got = validate_stage.mutation_verdicts(mut_detalle)
     if got != expected:
-        fail(f"mutation_verdicts: {mut_ledger!r} dio {got}, se esperaba {expected}")
+        fail(f"mutation_verdicts: {mut_detalle!r} dio {got}, se esperaba {expected}")
 
 # B-25 se cumple por estructura, no por longitud. Los tres separadores que un
 # agente puede escribir cuentan; dos partes nunca.
@@ -464,17 +468,52 @@ sano = (
 if validate_stage.risk_evidence_gaps("alto", sano):
     fail(f"risk_evidence_gaps: rechazó un ledger alto correcto ({validate_stage.risk_evidence_gaps('alto', sano)})")
 
-    open_pass = run(
-        "validate_stage.py",
-        str(FIXTURES / "transiciones" / "07-delta"),
-        "--repo",
-        str(HERE.parents[2]),
-    )
-    checked += 1
-    if open_pass.returncode != 0:
-        fail(f"validate --repo: una última pasada en no coincide no debe fallar: {open_pass.stdout}")
-    elif "no hay snapshot que verificar" not in open_pass.stdout:
-        fail("validate --repo: no avisa que la última pasada no tiene snapshot que verificar")
+# Defecto 2: un mutante de **cableado** declarado no es un superviviente de
+# conducta. El arnés inyecta el import, así que quitarlo no cambia lo que el
+# usuario observa; el mutante de conducta (E-01) sí lo cambia y está en rojo.
+cableado = (
+    "| E-01 | CA-01 | pytest | mutante: A → rojo | — |\n"
+    "| E-02 | CA-02 | pytest | mutante: B → verde | "
+    "Limitación del arnés: el arnés inyecta B |\n"
+    "| E-03 | CA-01 | pytest | caso límite: entrada vacía |"
+)
+checked += 1
+gaps = validate_stage.risk_evidence_gaps("alto", cableado)
+if gaps:
+    fail(f"risk_evidence_gaps: rechazó un cableado declarado ({gaps})")
+
+# Control: sin la marca, el mismo `verde` vuelve a bloquear. La anotación es
+# explícita, no una inferencia del texto de la fila.
+sin_marca = cableado.replace(" | Limitación del arnés: el arnés inyecta B", "")
+checked += 1
+if not validate_stage.risk_evidence_gaps("alto", sin_marca):
+    fail("risk_evidence_gaps: un `verde` sin limitación declarada pasó")
+
+# Control: si TODO lo verde es de cableado, no queda mutante de conducta rojo
+# que demuestre que la prueba puede fallar.
+solo_cableado = (
+    "| E-01 | CA-01 | pytest | mutante: B → verde | "
+    "Limitación del arnés: el arnés inyecta B |\n"
+    "| E-02 | CA-01 | pytest | caso límite: entrada vacía |"
+)
+checked += 1
+if not validate_stage.risk_evidence_gaps("alto", solo_cableado):
+    fail("risk_evidence_gaps: aceptó un ledger sin mutante de conducta rojo")
+
+# Una última pasada `no coincide` sin snapshot no puede comparar el árbol
+# actual: avisa, no falla. (El caso estaba indentado dentro del `if` del
+# ledger sano, así que solo corría cuando ese ledger fallaba: nunca.)
+open_pass = run(
+    "validate_stage.py",
+    str(FIXTURES / "transiciones" / "07-delta"),
+    "--repo",
+    str(HERE.parents[2]),
+)
+checked += 1
+if open_pass.returncode != 0:
+    fail(f"validate --repo: una última pasada en no coincide no debe fallar: {open_pass.stdout}")
+elif "no hay árbol que comparar" not in open_pass.stdout:
+    fail("validate --repo: no avisa que la última pasada no tiene snapshot que verificar")
 
 def check_rulings_warning() -> None:
     """B-33: más de tres rulings por tarea avisa y apunta a generate-stage-tasks."""

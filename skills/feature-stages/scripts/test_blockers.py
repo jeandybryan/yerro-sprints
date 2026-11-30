@@ -305,9 +305,27 @@ def check_every_code_has_a_case() -> None:
         fail(f"casos para códigos que el router ya no emite: {extra}")
 
 
+def check_selection_resolution() -> None:
+    """VARIAS_ETAPAS_ACTIVAS: la resolución nombra la vía que el router acepta.
+
+    «Anotar la razón» no desbloquea: el router no lee el índice. La vía real
+    para elegir una etapa entre varias activas es `--stage`, que suprime el
+    bloqueo porque convierte la ambigüedad en una elección explícita.
+    """
+    global checked
+    resolution = resolution_of("ambiguo", None, "VARIAS_ETAPAS_ACTIVAS")
+    checked += 1
+    if "--stage" not in resolution:
+        fail(
+            "VARIAS_ETAPAS_ACTIVAS: la resolución no nombra --stage "
+            f"({resolution!r})"
+        )
+
+
 def main() -> int:
     check_every_code_has_a_case()
     check_resolutions()
+    check_selection_resolution()
     check_bandas()
     if errors:
         for error in errors:

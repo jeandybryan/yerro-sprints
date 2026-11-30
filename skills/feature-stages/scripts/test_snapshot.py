@@ -324,6 +324,96 @@ def check_whole_panel_excluded(repo: Path) -> None:
         fail("snapshot: dos etapas del mismo panel no ven el mismo árbol de código")
 
 
+def check_snapshot_follows_last_pass(repo: Path) -> None:
+    """El árbol que se compara es el de la última pasada, no el de la última
+    `coincide`.
+
+    Un `no coincide` también auditó un árbol. Si el validador se queda con el
+    snapshot de la última `coincide`, el árbol actual se mide contra una
+    pasada vieja: el registro de la pasada 4 se juzga contra la 2, y el
+    mensaje manda a "reauditar" citando un árbol que ninguna pasada vigente
+    auditó. El snapshot describe contra qué árbol se auditó, no solo qué
+    árbol cerró.
+    """
+    global checked
+    stage = repo / "feature" / "02-ultima"
+    stage.mkdir(parents=True)
+    (stage / "CONCILIACION.md").write_text(STAGE.format(risk="medio"), encoding="utf-8")
+    (stage / "TAREAS.md").write_text(TASKS, encoding="utf-8")
+    (stage / "AUDIT.md").write_text("pendiente\n", encoding="utf-8")
+    approvals = repo / APPROVALS
+    approvals.parent.mkdir(parents=True, exist_ok=True)
+    approvals.write_text(
+        f"- etapa: 02-ultima\n aprobado-por: Ana\n fecha: 2026-10-23\n base: {baseline_of(stage)}\n",
+        encoding="utf-8",
+    )
+
+    first = identity(repo, (Path("feature"), APPROVALS))
+    audit = stage / "AUDIT.md"
+    audit.write_text(AUDIT.format(snapshot=f"`{first}`"), encoding="utf-8")
+    checked += 1
+    if validate_stage.snapshot_value(f"`{first}`") != first:
+        fail("snapshot: el valor entre backticks no se reconoce como la misma identidad")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "pasada 1")
+    # La aprobación va antes de auditar: firmar no invalida la pasada.
+    approvals.write_text(
+        f"- etapa: 02-ultima\n aprobado-por: Ana\n fecha: 2026-10-23\n"
+        f" base: {baseline_of(stage)}\n"
+        f" alcance: tree={tree_of(identity(repo, (Path('feature'), APPROVALS))) or ''}\n",
+        encoding="utf-8",
+    )
+    checked += 1
+    if validate(stage, repo).returncode != 0:
+        fail(
+            "validate --repo: no aceptó una pasada con el snapshot entre backticks: "
+            + validate(stage, repo).stdout
+        )
+
+    # Un cambio de código abre la pasada 2 con `no coincide`, y la pasada 3
+    # cierra sobre el árbol nuevo. La pasada 1 queda vieja.
+    (repo / "src.txt").write_text("dos\n", encoding="utf-8")
+    second = identity(repo, (Path("feature"), APPROVALS))
+    audit.write_text(
+        AUDIT.format(snapshot=first).replace("**Veredicto:** coincide", "**Veredicto:** no coincide")
+        + "\n## Pasada 2 — " + "x" * 2 + "\n\n**Snapshot:** " + second
+        + "\n**Veredicto:** no coincide\n"
+        + "\n## Pasada 3\n\n**Snapshot:** " + second + "\n**Veredicto:** coincide\n"
+        + "**Veredicto (calidad):** aceptable\n",
+        encoding="utf-8",
+    )
+    checked += 1
+    outro = validate(stage, repo)
+    if outro.returncode == 0:
+        fail("validate --repo: no detectó que la pasada 3 auditó otro árbol")
+
+    # La última pasada escrita no es la última `coincide`: su snapshot manda.
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "pasadas 2 y 3")
+    # Una pasada 4 que declara `no coincide` es la vigente: el árbol actual
+    # se mide contra su snapshot, no contra el de la 3.
+    (repo / "src.txt").write_text("cuatro\n", encoding="utf-8")
+    with open(audit, "a", encoding="utf-8") as handle:
+        handle.write(
+            "\n## Pasada 4\n\n**Snapshot:** " + identity(repo, (Path("feature"), APPROVALS))
+            + "\n**Veredicto:** no coincide\n**Reapertura:** alcance\n"
+        )
+    current = identity(repo, (Path("feature"), APPROVALS))
+    bodies = validate_stage.AUDIT_PASS_RE.findall(audit.read_text(encoding="utf-8"))
+    authoritative = validate_stage.authoritative_pass(bodies)
+    checked += 1
+    if validate_stage.recorded_snapshot(bodies, authoritative) != current:
+        fail("validate: la pasada vigente no es la última escrita (`no coincide`)")
+
+    (repo / "src.txt").write_text("cinco\n", encoding="utf-8")
+    checked += 1
+    stale = validate(stage, repo)
+    if stale.returncode == 0:
+        fail("validate --repo: aceptó un árbol distinto del de la última pasada")
+    elif "Pasada 4" not in stale.stdout:
+        fail(f"validate --repo: el error no nombra la pasada vigente: {stale.stdout}")
+
+
 def check_new_stage_does_not_invalidate(repo: Path) -> None:
     """Una etapa nueva en el panel no invalida la pasada de las anteriores.
 
@@ -1017,6 +1107,7 @@ def main() -> int:
         check_exclude(repo, bare)
         check_panel_index_excluded(repo)
         check_validate(repo)
+        check_snapshot_follows_last_pass(repo)
         check_plan_signature(repo)
         check_audited_risk_raises_signature(repo)
         check_document_commit(repo)

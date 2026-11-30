@@ -74,11 +74,12 @@ def init_repo(repo: Path) -> None:
 
 
 def run(repo: Path, stage: str = "features/01-export", *extra: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    result = subprocess.run(
         [sys.executable, str(SCRIPT), stage, "--repo", str(repo), "--json", *extra],
         capture_output=True,
         text=True,
     )
+    return result
 
 
 def check_parser() -> None:
@@ -516,6 +517,7 @@ def check_foreign_attribution() -> None:
         mine.mkdir(parents=True)
         other.mkdir(parents=True)
         (mine / "TAREAS.md").write_text(TASKS, encoding="utf-8")
+        (mine / "CONCILIACION.md").write_text("# Conciliación 05\n", encoding="utf-8")
         (other / "CONCILIACION.md").write_text("# Otra etapa\n", encoding="utf-8")
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "abrir las dos etapas")
@@ -664,6 +666,186 @@ def check_unmigrated(repo: Path) -> None:
         fail(f"diff_scope unmigrado: obtuvo {payload.get('unmigrated')}")
 
 
+def check_closed_panel_attribution() -> None:
+    """B-51: un commit que cabe en una etapa **cerrada de otro panel** es suyo.
+
+    El caso real: la etapa 05 de un panel cierra y la 01 de otro panel
+    commitea código dentro de archivos que la 05 ya declaraba, sin tocar
+    ninguna carpeta de etapa. La atribución por commit (B-50) no lo ve —el
+    commit no nombra etapa— y la etapa anterior reclamaba trabajo ajeno. Un
+    número de carpeta no ordena paneles distintos, así que el dueño se
+    reconoce por el cierre: índice `cerrada` y última pasada `coincide`.
+
+    Los controles impiden que esto apague el gate: una etapa abierta del otro
+    panel no absuelve, un commit que toca la carpeta de la etapa auditada
+    tampoco, uno que no cabe entero en la cerrada tampoco, un commit sin etapa
+    sigue siendo propio, el árbol de trabajo no se atribuye y una cerrada sin
+    `coincide` deja de absolver.
+    """
+    global checked
+    repo = Path(tempfile.mkdtemp(prefix="yerro-diffscope-cerrada-"))
+    try:
+        init_repo(repo)
+        mine = repo / "sprints" / "correcciones" / "05-propia"
+        closed = repo / "sprints" / "otro-panel" / "01-cerrada"
+        open_stage = repo / "sprints" / "otro-panel" / "02-abierta"
+        third = repo / "sprints" / "otro-panel" / "03-tercera"
+        mine.mkdir(parents=True)
+        closed.mkdir(parents=True)
+        open_stage.mkdir(parents=True)
+        third.mkdir(parents=True)
+        (mine / "TAREAS.md").write_text(
+            "# Tareas — 05-propia\n\n**Principal:** sí\n\n## Listado\n\n"
+            "- [ ] T1 — propia (CA-01)\n"
+            "  **Archivos:** `src/propia.py`\n"
+            "  Test-first: sí; Test: pytest -q tests/test_export_csv.py;\n",
+            encoding="utf-8",
+        )
+        (mine / "CONCILIACION.md").write_text("# Conciliación 05\n", encoding="utf-8")
+        (closed / "TAREAS.md").write_text(
+            "# Tareas — 01-cerrada\n\n**Principal:** sí\n\n## Listado\n\n"
+            "- [ ] T1 — notificar (CA-01)\n"
+            "  **Archivos:** `src/notificacion.vue`, `src/aviso.vue`, "
+            "`src/externa.vue`, `src/parcial.vue`, `src/ultima.vue`\n"
+            "  Test-first: sí; Test: pytest -q tests/test_export_csv.py;\n",
+            encoding="utf-8",
+        )
+        (closed / "AUDIT.md").write_text(
+            "# Auditoría\n\n## Pasada 1\n\n**Snapshot:** head=sin-head tree="
+            + "0" * 40 + " dirty=no exclude=README.md\n\n**Veredicto:** coincide\n",
+            encoding="utf-8",
+        )
+        (closed / "CONCILIACION.md").write_text("# Conciliación 01\n", encoding="utf-8")
+        (open_stage / "CONCILIACION.md").write_text("# Conciliación 02\n", encoding="utf-8")
+        (open_stage / "TAREAS.md").write_text(
+            "# Tareas — 02-abierta\n\n**Principal:** sí\n\n## Listado\n\n"
+            "- [ ] T1 — carrito (CA-01)\n"
+            "  **Archivos:** `src/carrito.vue`\n"
+            "  Test-first: sí; Test: pytest -q tests/test_export_csv.py;\n",
+            encoding="utf-8",
+        )
+        (third / "CONCILIACION.md").write_text("# Conciliación 03\n", encoding="utf-8")
+        index = repo / "sprints" / "otro-panel" / "README.md"
+        index.write_text(
+            "# Panel\n\n"
+            "| # | Carpeta | Resultado | Depende de | Conciliación | Estado |"
+            " Trabajo activo | Tareas | Auditoría |\n"
+            "|---|---------|-----------|------------|--------------|--------|"
+            "----------------|--------|-----------|\n"
+            "| 01 | [01-cerrada](01-cerrada/CONCILIACION.md) | notificar | — | cerrada "
+            "| cerrada | — | TAREAS.md | AUDIT.md pasada 1, coincide |\n"
+            "| 02 | [02-abierta](02-abierta/CONCILIACION.md) | carrito | — | cerrada "
+            "| abierta | — | TAREAS.md | — |\n"
+            "| 03 | [03-tercera](03-tercera/CONCILIACION.md) | otra | — | cerrada "
+            "| abierta | — | — | — |\n",
+            encoding="utf-8",
+        )
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "abrir las etapas")
+
+        # Caso: el commit de la cerrada solo toca código que ella declara.
+        (repo / "src" / "notificacion.vue").write_text("aviso\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "implementar la notificación")
+
+        checked += 1
+        result = run(repo, "sprints/correcciones/05-propia")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        foreign = payload.get("foreign") or {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "otro panel: un commit de una etapa cerrada no se atribuyó "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+        elif "01-cerrada" not in str(foreign.get("src/notificacion.vue", {})) or foreign.get(
+            "src/notificacion.vue", {}
+        ).get("commit") == "declarado":
+            fail(
+                "otro panel: la ruta no se atribuyó por el commit de la etapa cerrada "
+                f"({foreign})"
+            )
+
+        # Control 1: la misma fila `abierta` no absuelve. La ruta no queda
+        # declarada por una cerrada y vuelve a bloquear.
+        (repo / "src" / "carrito.vue").write_text("carrito\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "trabajar en la etapa abierta")
+        checked += 1
+        result = run(repo, "sprints/correcciones/05-propia")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if "src/carrito.vue" not in payload.get("undeclared", []):
+            fail(
+                "otro panel: una etapa abierta absolvió una ruta "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # Control 2: un commit que toca la carpeta de la etapa auditada deja
+        # su código en conflicto: la ambigüedad no absuelve.
+        (repo / "src" / "aviso.vue").write_text("aviso\n", encoding="utf-8")
+        (mine / "NOTAS.md").write_text("nota\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "código ajeno y nota de la etapa auditada")
+        checked += 1
+        result = run(repo, "sprints/correcciones/05-propia")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if "src/aviso.vue" not in payload.get("undeclared", []):
+            fail(
+                "otro panel: un commit que toca la etapa auditada absolvió una ruta "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # Control 3: un commit sin etapa sigue siendo propio.
+        (repo / "src" / "intruso.py").write_text("propio\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "código sin etapa")
+        checked += 1
+        result = run(repo, "sprints/correcciones/05-propia")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if "src/intruso.py" not in payload.get("undeclared", []):
+            fail(
+                "otro panel: un commit sin etapa dejó de bloquear "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # Control 4: el commit debe caber entero en la cerrada. Un archivo
+        # que ella declara pero otro que no deja el commit en conflicto.
+        (repo / "src" / "parcial.vue").write_text("parcial\n", encoding="utf-8")
+        (repo / "src" / "suelto.py").write_text("suelto\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "un archivo declarado y otro que no")
+        checked += 1
+        result = run(repo, "sprints/correcciones/05-propia")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        undeclared = payload.get("undeclared", [])
+        if "src/parcial.vue" not in undeclared or "src/suelto.py" not in undeclared:
+            fail(
+                "otro panel: un commit que no cabe entero en la cerrada absolvió una ruta "
+                f"({result.returncode}, {undeclared})"
+            )
+
+        # Control 5: la etapa cerrada pierde el veredicto `coincide`: su
+        # alcance ya no está congelado y no puede absolver.
+        (closed / "AUDIT.md").write_text(
+            "# Auditoría\n\n## Pasada 1\n\n**Veredicto:** no coincide\n",
+            encoding="utf-8",
+        )
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "la etapa cerrada deja de coincidir")
+        (repo / "src" / "ultima.vue").write_text("última\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "notificar otra vez")
+        checked += 1
+        result = run(repo, "sprints/correcciones/05-propia")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if "src/ultima.vue" not in payload.get("undeclared", []):
+            fail(
+                "otro panel: una etapa sin `coincide` absolvió una ruta "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+
+
 def check_fixture() -> None:
     """La fixture retenida existe y declara un alcance que el diff puede violar."""
     global checked
@@ -701,6 +883,7 @@ def main() -> int:
         check_base_is_task_list_start()
         check_foreign_attribution()
         check_later_stage_attribution()
+        check_closed_panel_attribution()
         check_bad_base(work)
         check_unmigrated(work)
         check_delta_scope()

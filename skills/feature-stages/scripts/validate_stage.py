@@ -84,6 +84,7 @@ SNAPSHOT_VALUE_RE = re.compile(
     r"^head=(?:[0-9a-f]{7,40}|sin-head)\s+tree=[0-9a-f]{7,40}\s+dirty=(?:si|no)\s+exclude=\S+$",
     re.I,
 )
+PASS_HEADER_RE = re.compile(r"^##\s+Pasada\b[^\n]*$", re.M | re.I)
 RISK_RE = re.compile(r"^\s*\*\*Riesgo:\*\*\s*(bajo|medio|alto)\b", re.M | re.I)
 AUDITED_RISK_RE = re.compile(r"^\s*\*\*Riesgo auditado:\*\*\s*(bajo|medio|alto)\b", re.M | re.I)
 RISK_RANK = {"bajo": 0, "medio": 1, "alto": 2}
@@ -147,6 +148,13 @@ INJECTED_RE = re.compile(
 )
 MUTATION_OBSERVED_RE = re.compile(r"\brojo\b", re.I)
 MUTATION_SURVIVED_RE = re.compile(r"\b(?:verde|verdes)\b", re.I)
+# Un mutante de **cableado** puede sobrevivir sin que la prueba deje de medir la
+# conducta: el arnés inyecta el import o el símbolo que el mutante quita, así
+# que el cambio no llega a lo que el usuario observa. La limitación se declara
+# en la celda `Limitación` de la misma fila del ledger; fuera de esa marca, un
+# `verde` sigue siendo un superviviente de conducta. El gate no se rebaja: el
+# ledger sigue exigiendo al menos un mutante de conducta en rojo.
+HARNESS_LIMIT_RE = re.compile(r"limitaci[oó]n\s+del\s+arn[eé]s", re.I)
 DELTA_IDS_RE = re.compile(r"^\s*\*\*Deltas:\*\*\s*(.+?)\s*$", re.M | re.I)
 
 # Comandos que devuelven 0 sin observar comportamiento alguno. Se comparan por
@@ -250,6 +258,61 @@ def snapshot_mismatch(recorded: str, current: str) -> str:
         "cambió, así que hay que reauditar sobre el contenido actual. La identidad es el "
         f"árbol (`tree=`), no el commit ni la lista de exclusiones: {command}"
     )
+
+
+def snapshot_value(raw: str) -> str | None:
+    """La salida canónica de `snapshot.py`, con o sin los backticks del ledger.
+
+    El resto de campos del `AUDIT.md` se escriben en Markdown libre; el
+    snapshot se escribía desnudo porque el patrón lo exigía. Un `**Snapshot:**`
+    entre backticks es la misma identidad y no debe perder una pasada de
+    diagnóstico por el delimitador.
+    """
+    value = raw.strip()
+    if len(value) >= 2 and value.startswith("`") and value.endswith("`"):
+        value = value[1:-1].strip()
+    return value if SNAPSHOT_VALUE_RE.match(value) else None
+
+
+def pass_label(headers: list[str], index: int, total: int) -> str:
+    """Nombre legible de la pasada que fija el árbol."""
+    if len(headers) == total and 0 <= index < len(headers):
+        return headers[index].lstrip("#").strip() or f"pasada {index + 1}"
+    return f"pasada {index + 1}"
+
+
+def authoritative_pass(passes: list[str]) -> int | None:
+    """Índice de la última pasada que declara veredicto.
+
+    Una nota final sin `**Veredicto:**` no fija el árbol que se auditó; la
+    pasada que manda sigue siendo la última que sí lo declaró.
+    """
+    for index in range(len(passes) - 1, -1, -1):
+        if VERDICT_RE.search(passes[index]):
+            return index
+    return len(passes) - 1 if passes else None
+
+
+def recorded_snapshot(passes: list[str], index: int | None) -> str | None:
+    """Snapshot de la pasada indicada, o de la anterior que lo traiga.
+
+    La comparación usa la última pasada escrita, sea `coincide` o
+    `no coincide`: el snapshot describe contra qué árbol se auditó, no solo
+    qué árbol cerró. Si esa pasada no lo declara, se cae a la anterior para no
+    convertir una nota sin snapshot en un falso cierre; la falta de snapshot
+    en una pasada que cierra ya la reporta la comprobación estructural.
+    """
+    if index is None:
+        return None
+    for cursor in range(index, -1, -1):
+        values = [
+            value
+            for value in (snapshot_value(item) for item in SNAPSHOT_RE.findall(passes[cursor]))
+            if value
+        ]
+        if values:
+            return values[-1]
+    return None
 
 
 def find_test_file(stage: Path, relative: str) -> Path | None:
@@ -473,28 +536,34 @@ def delta_ids(audit: str) -> list[str]:
 
 
 def mutation_verdicts(ledger: str) -> list[str]:
-    """Qué declaró cada prueba de mutación del ledger: `rojo` o `verde`.
+    """Qué declaró cada prueba de mutación del ledger: `rojo`, `verde` o `cableado`.
 
     Una prueba de mutación sirve si el código mutado **rompió** el test. Se
     devuelve el veredicto por prueba, no un booleano, para que el mensaje diga
     cuál sobrevivió.
+
+    Un `verde` en una fila que declara `Limitación del arnés:` es un mutante de
+    **cableado**, no de conducta: el arnés inyecta el símbolo que el mutante
+    quita y el cambio no altera lo que el usuario observa. Se separa para no
+    convertir esa propiedad del arnés en una falsa prueba de que la prueba no
+    mide la conducta. La marca va en la celda `Limitación` de la misma fila:
+    asociarla por cercanía es lo que evita absolver a un mutante de conducta
+    que también quedó verde.
     """
-    declared = [
-        MUTANT_RE.findall(ledger),
-        INJECTED_RE.findall(ledger),
-    ]
     verdicts: list[str] = []
-    for matches in declared:
-        for text in matches:
-            # `mutante: X → rojo esperado` no es una observación.
-            if re.search(r"\besperad[oa]\b", text, re.I):
-                verdicts.append("esperado")
-            elif MUTATION_OBSERVED_RE.search(text):
-                verdicts.append("rojo")
-            elif MUTATION_SURVIVED_RE.search(text):
-                verdicts.append("verde")
-            else:
-                verdicts.append("sin resultado")
+    for line in ledger.splitlines():
+        wiring = HARNESS_LIMIT_RE.search(line) is not None
+        for regex in (MUTANT_RE, INJECTED_RE):
+            for text in regex.findall(line):
+                # `mutante: X → rojo esperado` no es una observación.
+                if re.search(r"\besperad[oa]\b", text, re.I):
+                    verdicts.append("esperado")
+                elif MUTATION_OBSERVED_RE.search(text):
+                    verdicts.append("rojo")
+                elif MUTATION_SURVIVED_RE.search(text):
+                    verdicts.append("cableado" if wiring else "verde")
+                else:
+                    verdicts.append("sin resultado")
     return verdicts
 
 
@@ -525,7 +594,9 @@ def risk_evidence_gaps(risk: str, audit: str) -> list[str]:
     if risk == "alto":
         verdicts = mutation_verdicts(ledger)
         # Un mutante verde en cualquier CA crítico invalida el fondo aunque otro
-        # CA tenga mutante rojo: los rojos no compensan los supervivientes.
+        # CA tenga mutante rojo: los rojos no compensan los supervivientes. Un
+        # `cableado` declarado no es un superviviente de conducta, pero tampoco
+        # compensa: el ledger sigue necesitando un rojo de conducta.
         if not verdicts:
             gaps.append(
                 "riesgo alto: ningún CA crítico registra `mutante:` (o fallo inyectado) con resultado rojo"
@@ -533,7 +604,9 @@ def risk_evidence_gaps(risk: str, audit: str) -> list[str]:
         elif "verde" in verdicts:
             gaps.append(
                 "riesgo alto: una prueba de mutación declara el resultado `verde` "
-                "(el mutante sobrevivió); cada CA crítico exige ver el rojo"
+                "(el mutante sobrevivió); cada CA crítico exige ver el rojo. Si el "
+                "mutante es de cableado y el arnés lo inyecta, la fila lo declara "
+                "con `Limitación del arnés:`"
             )
         elif "esperado" in verdicts or "sin resultado" in verdicts:
             gaps.append(
@@ -1027,10 +1100,25 @@ def main() -> int:
             "en la conciliación o la pasada",
         )
 
+    # El árbol que se compara es el de la **última pasada escrita**, no el de
+    # la última `coincide`: un `no coincide` también auditó un árbol, y
+    # quedarse con la `coincide` anterior comparaba el árbol actual con una
+    # pasada vieja. El ejemplo real: pasadas 1-3 y una pasada 4 que abre un
+    # delta; el registro de la 4 se medía contra el snapshot de la 2 y el
+    # ejecutor no podía anclar el cambio a la pasada vigente.
+    authoritative = authoritative_pass(passes)
+    recorded = recorded_snapshot(passes, authoritative)
+    recorded_pass = (
+        pass_label(PASS_HEADER_RE.findall(audit), authoritative, len(passes))
+        if authoritative is not None
+        else ""
+    )
+
     for body in coincide_passes:
         valid_snapshots = [
-            item.strip() for item in SNAPSHOT_RE.findall(body)
-            if SNAPSHOT_VALUE_RE.match(item.strip())
+            value
+            for value in (snapshot_value(item) for item in SNAPSHOT_RE.findall(body))
+            if value
         ]
         result.require(
             bool(valid_snapshots),
@@ -1045,8 +1133,7 @@ def main() -> int:
                 RISK_RANK[audited] >= RISK_RANK[declared],
                 f"AUDIT rebaja el riesgo: declarado {declared}, auditado {audited}",
             )
-        if args.repo is not None and valid_snapshots and body is coincide_passes[-1]:
-            recorded = valid_snapshots[-1]
+        if args.repo is not None and recorded is not None and body is coincide_passes[-1]:
             # La aprobación es un archivo humano del repositorio, no código: se
             # excluye del snapshot para que firmar no invalide la pasada que firma.
             excludes = parse_excludes(recorded) + (DEFAULT_APPROVALS,)
@@ -1058,7 +1145,7 @@ def main() -> int:
                 same_tree_now = same_identity(recorded, current)
                 result.require(
                     same_tree_now,
-                    snapshot_mismatch(recorded, current),
+                    f"{recorded_pass}: {snapshot_mismatch(recorded, current)}",
                 )
                 if same_tree_now and not declares_approvals(recorded):
                     result.warnings.append(
@@ -1128,9 +1215,15 @@ def main() -> int:
                         f"{path} cambió y ninguna tarea declara `**Archivos:**` con esa ruta: "
                         "es alcance nuevo, reabre la conciliación (B-27)",
                     )
-    if args.repo is not None and last_verdict and last_verdict != "coincide":
+    if (
+        args.repo is not None
+        and last_verdict
+        and last_verdict != "coincide"
+        and recorded is None
+    ):
         result.warnings.append(
-            "la última pasada no coincide: no hay snapshot que verificar contra el árbol actual"
+            "la última pasada no coincide y no declara **Snapshot:**; no hay "
+            "árbol que comparar con el actual"
         )
 
     index = read(stage.parent / "README.md")

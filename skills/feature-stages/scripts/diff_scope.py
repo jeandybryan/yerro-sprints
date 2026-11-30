@@ -57,6 +57,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from snapshot import SnapshotError, _is_bytecode, _run, repo_root, STAGE_DIR_RE # noqa: E402
+from next_step import audit_verdict, normalize as normalize_index, parse_index # noqa: E402
 
 # Una tarea empieza por `- [ ] T1` / `- [x] T1` / `- [ ] D1-T1`; su cuerpo
 # llega hasta la tarea siguiente. Mismo patrón que `validate_stage.py`.
@@ -333,15 +334,49 @@ def _stage_prefixes(root: Path, stage: Path) -> tuple[str, list[str]]:
     return mine, others
 
 
+def _stage_is_closed(stage: Path, root: Path | None = None) -> bool:
+    """¿La etapa está cerrada de verdad: índice y última pasada?
+
+    El índice del panel es la autoridad del estado, y la última pasada debe
+    cerrar. Una fila `cerrada` sin un `coincide` no es un cierre: es la
+    contradicción que `doctor.py` reporta. Se exigen las dos para no convertir
+    una celda editada en un dueño de alcance.
+
+    `stage` puede venir relativa a `root`; sin resolverla, `stage.parent` no
+    es la carpeta del panel y la etapa nunca aparece cerrada.
+    """
+    stage = stage if stage.is_absolute() or root is None else (root / stage).resolve()
+    index = stage.parent / "README.md"
+    audit = stage / "AUDIT.md"
+    if not index.is_file() or not audit.is_file():
+        return False
+    try:
+        _, by_folder = parse_index(index.read_text(encoding="utf-8"))
+    except OSError:
+        return False
+    row = by_folder.get(stage.name)
+    if not row or normalize_index(row.get("Estado")) != "cerrada":
+        return False
+    return audit_verdict(audit.read_text(encoding="utf-8")) == "coincide"
+
+
+
 def later_stage_requests(root: Path, stage: Path, paths: list[str]) -> dict[str, dict[str, str]]:
-    """B-51: rutas que una etapa posterior del mismo panel declara para sí.
+    """B-51: rutas que otra etapa declara para sí.
 
     Una etapa cerrada deja de ser la dueña de sus archivos cuando la siguiente
     trabaja sobre ellos dentro de su alcance. Pedirle a la anterior que los
     reclame convierte trabajo normal en «alcance nuevo» y manda a reabrir una
-    etapa que el equipo ya dio por cerrada. La etapa posterior se reconoce por
-    el número de su carpeta (`NN-nombre`): solo las de número mayor que la
-    auditada, y solo por los `**Archivos:**` que declara en sus listas.
+    etapa que el equipo ya dio por cerrada.
+
+    Aquí el dueño es la etapa **posterior del mismo panel**, por el número de
+    su carpeta (`NN-nombre`): solo las de número mayor que la auditada, porque
+    su alcance la sucede. Una etapa de **otro panel** no se ordena por número;
+    sus archivos solo dejan de ser reclamación de esta si un **commit** suyo
+    los produjo y la etapa está cerrada. Esa atribución es
+    `later_stage_commits()`: no basta con que la otra etapa los declare,
+    porque una etapa abierta todavía puede mover su alcance (B-28) y una
+    cerrada solo lo congela cuando su última pasada dice `coincide`.
 
     Lo que no se cubre aquí es la pasada de la etapa auditada: su `tree=` es
     el contrato y un árbol distinto pide una pasada nueva. Esto atribuye el
@@ -355,16 +390,141 @@ def later_stage_requests(root: Path, stage: Path, paths: list[str]) -> dict[str,
     found: dict[str, dict[str, str]] = {}
     for prefix in others:
         path = root / prefix
-        if not path.is_dir() or Path(prefix.rstrip("/")).parent != Path(mine.rstrip("/")).parent:
+        if not path.is_dir():
+            continue
+        declared = declared_in(path)
+        if not any(files for files in declared.values()):
+            continue
+        same_panel = Path(prefix.rstrip("/")).parent == Path(mine.rstrip("/")).parent
+        if not same_panel:
+            # Una etapa de otro panel no se ordena por el número de su
+            # carpeta: su alcance no «sucede» al de esta. Solo un commit
+            # suyo, con la etapa cerrada, deja de reclamar sus archivos
+            # (`later_stage_commits`). Que los declare no basta: una etapa
+            # abierta todavía puede mover su alcance (B-28) y una cerrada
+            # solo lo congela cuando su última pasada dice `coincide`.
             continue
         matched = STAGE_DIR_RE.match(Path(prefix.rstrip("/")).name)
         if not matched or int(matched.group(0).split("-", 1)[0]) <= current_number:
             continue
-        for relative, files in declared_in(path).items():
+        for relative, files in declared.items():
             for item in files:
                 if item in paths and item not in found:
                     found[item] = {"stage": Path(prefix.rstrip("/")).name, "task": relative}
     return found
+
+
+def _authored_files(root: Path, commit: str) -> list[str]:
+    """Rutas de las que el commit es autor, sin su evidencia.
+
+    Un commit de una etapa cerrada cambia código del repositorio y, a veces,
+    también su `AUDIT.md` o el índice del panel. Esos documentos no son el
+    árbol auditado —`snapshot.py` los excluye— y ninguna etapa los declara
+    en `**Archivos:**`, así que se descartan antes de decidir a quién
+    pertenece el commit: contarlos hacía que el commit no cupiera en ninguna
+    etapa y el código quedara en conflicto.
+    """
+    result = _run(root, ["show", "--format=", "--name-only", "--no-renames", commit])
+    if result.returncode != 0:
+        raise ScopeError(f"no se pudo leer {commit[:8]}: {result.stderr.strip()}")
+    filed = [_normalize(line) for line in result.stdout.splitlines() if line.strip()]
+    return [
+        item
+        for item in filed
+        if not _is_evidence(item) and not _is_bytecode(item)
+    ]
+
+
+def _touches_stage_tree(
+    authored: list[str], mine_prefix: str, others: list[str]
+) -> bool:
+    """¿El commit toca la carpeta de alguna etapa?
+
+    El código declarado en `**Archivos:**` vive en el repositorio, no dentro
+    de `NN-nombre`; la carpeta de una etapa guarda su conciliación, sus
+    listas y sus auditorías. Tocar esa carpeta en el mismo commit impide
+    atribuir el código por el cierre: puede ser la etapa que se documenta o
+    una tercera que se mezcló, y B-51 no adivina.
+    """
+    for item in authored:
+        if item.startswith(mine_prefix):
+            return True
+        if any(item.startswith(prefix.lstrip("/")) for prefix in others):
+            return True
+    return False
+
+
+def later_stage_commits(
+    root: Path, stage: Path, paths: list[str], candidates: set[str]
+) -> dict[str, dict[str, str]]:
+    """B-51: rutas que produjo un commit de una etapa **cerrada de otro panel**.
+
+    La atribución por commit (B-50) reconoce un commit ajeno por la carpeta de
+    etapa que toca. Una etapa que implementa dentro de archivos existentes
+    commitea solo código: el commit no nombra ninguna carpeta de etapa, las
+    rutas no están declaradas por la etapa que cierra y las dos etapas se
+    acusan.
+
+    Este camino no rebaja el gate, lo completa:
+
+    - solo cuenta una etapa **cerrada** (índice `cerrada` y última pasada
+      `coincide`): su alcance ya no puede moverse, así que un commit cuyos
+      archivos caben en sus `**Archivos:**` es suyo, no una reclamación de
+      esta;
+    - el commit debe caber **entero** en una sola cerrada: tocar un archivo
+      que ella no declara —o que declaran dos— lo deja en conflicto;
+    - sus documentos de etapa se ignoran: no son el árbol auditado;
+    - tocar la carpeta de la etapa auditada, de una tercera o de una etapa
+      abierta deja el commit en conflicto: la ambigüedad no absuelve;
+    - sin commit, o con un commit que toca la etapa auditada, la ruta sigue
+      bloqueando: es el árbol de trabajo o un cambio ambiguo.
+    """
+    if not candidates:
+        return {}
+    mine, others = _stage_prefixes(root, stage)
+    mine_prefix = mine.lstrip("/")
+    closed: dict[str, dict[str, list[str]]] = {}
+    for prefix in others:
+        path = root / prefix
+        if not path.is_dir() or not _stage_is_closed(path, root):
+            continue
+        declared = declared_in(path)
+        if any(files for files in declared.values()):
+            closed[prefix] = declared
+    if not closed:
+        return {}
+
+    found: dict[str, dict[str, str]] = {}
+    for sha in sorted(candidates):
+        try:
+            authored = _authored_files(root, sha)
+        except ScopeError:
+            continue
+        if not authored or _touches_stage_tree(authored, mine_prefix, others):
+            continue
+        claimed = [item for item in authored if item in paths]
+        if not claimed:
+            continue
+        owners = [
+            prefix
+            for prefix, declared in closed.items()
+            if set(authored)
+            <= {item for files in declared.values() for item in files}
+        ]
+        if len(owners) != 1:
+            continue
+        prefix = owners[0]
+        for relative, files in closed[prefix].items():
+            for item in claimed:
+                if item in files and item not in found:
+                    found[item] = {
+                        "commit": sha[:8],
+                        "subject": (
+                            f"{Path(prefix.rstrip('/')).name} lo declara en {relative}"
+                        ),
+                    }
+    return found
+
 
 def attribute(root: Path, base: str, stage: Path, paths: list[str]) -> dict[str, dict[str, str]]:
     """B-50: qué rutas sin declarar vienen de commits de **otra** etapa.
@@ -387,15 +547,32 @@ def attribute(root: Path, base: str, stage: Path, paths: list[str]) -> dict[str,
     mine, others = _stage_prefixes(root, stage)
 
     def touches(files: set[str], prefix: str) -> bool:
-        return any(item.startswith(prefix) for item in files)
+        # Los prefijos de `_stage_prefixes` son relativos a la raíz; los
+        # archivos de un commit, también. Se normaliza el prefijo aquí y no
+        # en cada llamada: comparar un absoluto contra relativos daba `False`
+        # siempre y la atribución por commit se quedaba muda.
+        relative = prefix.lstrip("/")
+        return any(item.startswith(relative) for item in files)
 
     own_commits = {
         sha for sha, data in commits.items() if touches(data["files"], mine)
     }
+    # Un commit mixto (toca otra etapa **y** esta) no es ajeno: las rutas que
+    # produce son ambiguas y siguen bloqueando. Por eso la exclusión de los
+    # commits propios va en el conjunto, no solo en la comprobación de abajo:
+    # el contrato dice «y ninguno de sus archivos está dentro de la etapa
+    # auditada», y el script debe decir lo mismo.
+    #
+    # Un commit que no toca ninguna etapa no es ajeno. Marcarlo por el código
+    # que produce exigía que todo archivo de código estuviera en el árbol de
+    # una etapa, y una etapa implementa código del repositorio: los commits de
+    # implementación se volvían «ajenos». Lo propio no es lo que no nombra
+    # etapa; es lo que toca la audita.
     foreign_commits = {
         sha
         for sha, data in commits.items()
-        if any(touches(data["files"], prefix) for prefix in others)
+        if sha not in own_commits
+        and any(touches(data["files"], prefix) for prefix in others)
     }
 
     foreign: dict[str, dict[str, str]] = {}
@@ -416,17 +593,41 @@ def attribute(root: Path, base: str, stage: Path, paths: list[str]) -> dict[str,
         ]
         if not owners:
             continue
-        if all(sha in foreign_commits and sha not in own_commits for sha in owners):
+        if all(sha in foreign_commits for sha in owners):
             sha = owners[0]
             foreign[path] = {
                 "commit": sha[:8],
                 "subject": str(commits[sha]["subject"]),
             }
 
-    # B-51: un archivo que una etapa posterior declara en sus `**Archivos:**`
-    # es suyo aunque su commit no toque la carpeta de esa etapa. El commit de
-    # una etapa que solo cambia código no la nombra, así que la atribución por
-    # commit se quedaba corta y la etapa anterior reclamaba trabajo ajeno.
+    # B-51: el commit de una etapa **cerrada de otro panel** que solo cambia
+    # código no nombra ninguna carpeta de etapa, así que la atribución por
+    # commit (B-50) no lo ve y la etapa anterior reclama trabajo ajeno. Una
+    # etapa cerrada no puede ampliar su alcance: un commit que cabe entero en
+    # sus `**Archivos:**` es suyo. Va antes que la declaración porque lo que
+    # decide es el commit: uno que también toca el árbol de esta etapa no es
+    # ajeno «en bloque», y ese archivo no debe quedar atribuido por el hecho
+    # de que la otra etapa lo declare en la suma de sus listas.
+    #
+    # Lo que decide es el **archivo**, no el conjunto del commit: un commit
+    # de código no nombra ninguna carpeta de etapa, y eso es lo normal, no
+    # una ambigüedad. Candidato es todo commit que no toca esta etapa; que
+    # quepa o no en una cerrada lo decide el reparto por archivos.
+    remaining = [path for path in paths if path not in foreign]
+    for path, owner in later_stage_commits(
+        root, stage, remaining, set(commits) - own_commits
+    ).items():
+        foreign[path] = {
+            "commit": owner["commit"],
+            "subject": owner["subject"],
+        }
+
+    # B-51: un archivo que una etapa **posterior del mismo panel** declara en
+    # sus `**Archivos:**` es suyo aunque su commit no toque la carpeta de esa
+    # etapa. El commit de una etapa que solo cambia código no la nombra, así
+    # que la atribución por commit se quedaría corta. El commit mixto ya se
+    # juzgó arriba y no entra aquí: la declaración cubre el archivo que la
+    # etapa escribió, no el commit entero.
     remaining = [path for path in paths if path not in foreign]
     for path, owner in later_stage_requests(root, stage, remaining).items():
         foreign[path] = {

@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE))
 APPROVALS = Path(".yerro") / "approvals.yml"
 
 from snapshot import SnapshotError, code_identity, identity, tree_of # noqa: E402
+from audited_tree import is_excluded as _is_excluded # noqa: E402
 from approvals import baseline_of # noqa: E402
 import validate_stage # noqa: E402
 
@@ -172,6 +173,23 @@ def check_panel_index_excluded(repo: Path) -> None:
     checked += 1
     if identity(repo / "lib") == plain:
         fail("snapshot: un README.md que no es índice de panel se excluyó por error")
+    # La política única de B-52 lee `lib/` igual que el snapshot: si una la
+    # excluye y la otra no, el diff la reclama como alcance nuevo y el cierre
+    # de una etapa ajena a `lib/` se bloquea por un árbol que no cambió.
+    checked += 1
+    if _is_excluded("lib/README.md", repo):
+        fail("audited_tree: un README.md fuera de una etapa se excluyó por error")
+    # La etapa del panel sí es registro, y su `README.md` se excluye.
+    checked += 1
+    if not _is_excluded("docs/ai-review-console/01-export/AUDIT.md", repo):
+        fail("audited_tree: el AUDIT.md de una etapa no se excluyó")
+    # El código de la etapa sigue contando: la exclusión no apaga el gate.
+    checked += 1
+    if _is_excluded("docs/ai-review-console/shared.yaml", repo):
+        fail("audited_tree: el código del panel se excluyó como registro")
+    (plain_root / "README.md").unlink()
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "retira el módulo de prueba")
 
 
 STAGE = """# Etapa 01 — snapshot
@@ -244,6 +262,71 @@ DELTA = """# Delta 01 — etapa 02
   Test-first: sí; Test: pytest -q test_focal.py;
   Verificar: nivel `conductual`; ejecutar test focalizado; oráculo observable: exit 0.
 """
+
+
+def check_tooling_ignored() -> None:
+    """B-52: instalar o actualizar la skill no cambia el árbol auditado.
+
+    Las skills viven dentro del repositorio del consumidor (`.agents/skills/`)
+    y `npx skills update` reescribe esa carpeta y `skills-lock.json`. Antes,
+    el `tree=` se movía sin una línea de producto y la pasada que acababa de
+    medirse quedaba obsoleta. El control importa: tocar código de producto sí
+    mueve el árbol. `.claude/` no es el layout del instalador: cuenta.
+    """
+    global checked
+    repo = Path(tempfile.mkdtemp(prefix=".tmp-snapshot-tooling-"))
+    try:
+        init_repo(repo)
+        stage = repo / "feature" / "01-snapshot"
+        stage.mkdir(parents=True)
+        (stage / "CONCILIACION.md").write_text(STAGE.format(risk="bajo"), encoding="utf-8")
+        (stage / "TAREAS.md").write_text(TASKS, encoding="utf-8")
+        (stage / "AUDIT.md").write_text(audit_text("pendiente", "bajo"), encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "abre la etapa")
+        before = identity(repo, (Path("feature"), APPROVALS))
+
+        skills = repo / ".agents" / "skills" / "feature-stages" / "scripts"
+        skills.mkdir(parents=True)
+        (skills / "snapshot.py").write_text("nueva version\n", encoding="utf-8")
+        (repo / "skills-lock.json").write_text('{"version": 1}\n', encoding="utf-8")
+        checked += 1
+        untracked = identity(repo, (Path("feature"), APPROVALS))
+        if untracked != before:
+            fail(
+                "snapshot: instalar la skill sin commitear cambió el árbol "
+                f"auditado ({before!r} → {untracked!r})"
+            )
+
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "instala la skill")
+        # `head=` puede moverse —es el commit de partida—; lo que no puede es
+        # moverse `tree=`, que es la identidad auditada.
+        checked += 1
+        committed = identity(repo, (Path("feature"), APPROVALS))
+        if code_identity(committed) != code_identity(before):
+            fail(
+                "snapshot: commitear la skill cambió el árbol auditado "
+                f"({code_identity(before)!r} → {code_identity(committed)!r})"
+            )
+
+        # Control: el producto sí cuenta.
+        (repo / "src.txt").write_text("dos\n", encoding="utf-8")
+        checked += 1
+        if code_identity(identity(repo, (Path("feature"), APPROVALS))) == code_identity(before):
+            fail("snapshot: excluir la herramienta cegó un cambio de código")
+        (repo / "src.txt").write_text("uno\n", encoding="utf-8")
+
+        # `.claude/` es configuración del proyecto, no el installador: cuenta.
+        (repo / ".claude").mkdir()
+        (repo / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+        checked += 1
+        if code_identity(identity(repo, (Path("feature"), APPROVALS))) == code_identity(before):
+            fail("snapshot: .claude/ se excluyó como si fuera la instalación")
+        (repo / ".claude" / "settings.json").unlink()
+        (repo / ".claude").rmdir()
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
 
 
 def validate(stage: Path, repo: Path) -> subprocess.CompletedProcess[str]:
@@ -586,6 +669,8 @@ def check_validate(repo: Path) -> None:
     refreshed = validate(stage, repo)
     if refreshed.returncode != 0:
         fail(f"validate --repo: rechazó la pasada reauditada: {refreshed.stdout}{refreshed.stderr}")
+
+
 
     # B-27: un archivo que ninguna tarea declara es alcance nuevo, y el gate
     # vive en el validador, no solo en `diff_scope.py`.
@@ -1119,6 +1204,7 @@ def main() -> int:
         init_repo(sin_exclusion)
         check_missing_approval_exclusion(sin_exclusion)
         check_bytecode_ignored()
+        check_tooling_ignored()
     for error in errors:
         print(f"ERROR: {error}")
     if not errors:

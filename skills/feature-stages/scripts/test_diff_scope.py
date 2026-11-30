@@ -233,6 +233,90 @@ def check_bytecode_ignored() -> None:
         shutil.rmtree(repo, ignore_errors=True)
 
 
+def check_tooling_ignored() -> None:
+    """B-52: actualizar la skill no es alcance nuevo de la etapa.
+
+    Cuando las skills viven dentro del repositorio del consumidor
+    (`.agents/skills/`), `npx skills update` toca solo esa carpeta y su
+    lockfile. Antes del módulo único, cada actualización abría `ERROR` de
+    B-27 por una docena de rutas que no son código, y el cierre pedía
+    declararlas o reabrir la conciliación. El control importa tanto como el
+    caso: un archivo de producto sin declarar sigue bloqueando, y `.claude/`
+    y `.cursor/` —configuración de desarrollo, no el instalador— cuentan
+    como código. La exclusión no apaga el gate.
+    """
+    global checked
+    repo = Path(tempfile.mkdtemp(prefix="yerro-diffscope-tooling-"))
+    try:
+        init_repo(repo)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "abre la etapa")
+
+        skills = repo / ".agents" / "skills" / "feature-stages" / "scripts"
+        skills.mkdir(parents=True)
+        (skills / "snapshot.py").write_text("nueva version\n", encoding="utf-8")
+        (repo / "skills-lock.json").write_text('{"version": 1}\n', encoding="utf-8")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: actualizar la skill contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # El mismo commit, commiteado: git lo ve en el diff contra la base.
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "instala la skill")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: una skill ya commiteada contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # Control: el producto sin declarar sigue bloqueando.
+        (repo / "src" / "intruso.py").write_text("codigo\n", encoding="utf-8")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 1 or payload.get("undeclared") != ["src/intruso.py"]:
+            fail(
+                "diff_scope: excluir la herramienta apagó el gate de alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # `.claude/` y `.cursor/` son configuración de desarrollo del proyecto,
+        # no el layout del instalador: si el producto los versiona, se auditan.
+        (repo / "src" / "intruso.py").unlink()
+        (repo / ".claude").mkdir()
+        (repo / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if payload.get("undeclared") != [".claude/settings.json"]:
+            fail(
+                "diff_scope: .claude/ es configuración del proyecto y no se absuelve "
+                f"(obtuvo {payload.get('undeclared')})"
+            )
+        (repo / ".claude" / "settings.json").unlink()
+
+        # El ruido de Finder tampoco es código.
+        (repo / ".DS_Store").write_bytes(b"\x00finder")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: el .DS_Store de Finder contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+
+
 def check_undeclared(repo: Path) -> None:
     """Un archivo que ninguna tarea declara es alcance nuevo: exit 1."""
     global checked
@@ -875,6 +959,7 @@ def main() -> int:
         check_evidence_ignored(work)
         check_local_secrets_ignored(work)
         check_bytecode_ignored()
+        check_tooling_ignored()
         check_undeclared(work)
         check_untracked(work)
         check_committed_change_is_seen()

@@ -22,6 +22,7 @@ from approvals import (  # noqa: E402
     load as load_approvals,
 )
 from snapshot import SnapshotError, code_identity, identity, repo_root # noqa: E402
+from evidence import split_cells, unescape_cell # noqa: E402
 from diff_scope import ( # noqa: E402
     ARCHIVOS_RE,
     DELTA_NAME_RE,
@@ -184,7 +185,7 @@ def read(path: Path) -> str:
 
 
 def split_row(line: str) -> list[str]:
-    return [cell.strip() for cell in line.split("|")]
+    return split_cells(line)
 
 def parse_excludes(snapshot: str) -> tuple[Path, ...]:
     """Rutas excluidas declaradas en el snapshot canónico."""
@@ -708,10 +709,12 @@ def ledger_commands(audit: str) -> str:
 
     Se compara por subcadena: el ledger escribe el comando con su invocación
     completa, así que contenerlo basta para demostrar que se ejecutó.
+    El `|` del comando viaja escapado (`\|`) porque Markdown lo exige; se
+    deshace aquí, después de partir la fila, o el comando llega mutilado.
     """
     rows = []
     for row in ledger_rows(audit):
-        cells = [cell.strip().strip("`") for cell in row.strip().strip("|").split("|")]
+        cells = [unescape_cell(cell.strip("`")) for cell in split_cells(row)]
         if len(cells) >= 3:
             rows.append(cells[2])
     return "\n".join(rows)

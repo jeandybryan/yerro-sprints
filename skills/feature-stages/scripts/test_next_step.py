@@ -925,6 +925,58 @@ def check_delta_closure() -> None:
         if reader("## Pasada 1\n\n**Deltas:** D1, D2\n") != ["D1", "D2"]:
             fail("declared_deltas: no lee `**Deltas:** D1, D2`")
 
+def check_ledger_pipes() -> None:
+    """B-11: un comando con `|` viaja escapado en el ledger y debe casar igual.
+
+    Markdown obliga a escribir `\\|` dentro de una celda; partir la fila por el
+    `|` crudo corta el comando en el primer `||` y ninguna suite de referencia
+    puede casar. La columna desplazada es el mismo fallo visto al revés: la
+    `Sensibilidad` se lee de una celda vecina y el gate mira otro valor.
+
+    Casos:
+    - el comando declarado en `**Suites de referencia:**` aparea con su fila
+      `E-NN` cuando lleva `||`;
+    - `sensitivity_cell` devuelve la celda de `Sensibilidad`, no el resto del
+      comando, con la fila completa;
+    - una fila sin `|` escapado conserva su lectura (control).
+    """
+    global checked
+    comando = 'cd gateway && for f in detector/test_*.py; do detector/.venv/bin/python3 "$f" || exit 1; done'
+    escapado = comando.replace("|", "\\|")
+    cabecera = (
+        "| ID | CA | Procedimiento/comando | Sensibilidad | Esperado | Observado/exit "
+        "| Entorno y timestamp | Artefacto/log | Limitación |\n"
+        "|----|----|-----------------------|-------------|----------|----------------"
+        "|---------------------|---------------|------------|\n"
+    )
+    con_pipes = cabecera + f"| E-06 | CA-01 | `{escapado}` | media | exit 0 | exit 0 | host | log | ninguna |\n"
+    checked += 1
+    if comando not in validate_stage.ledger_commands(con_pipes):
+        fail(
+            "ledger_commands: un comando con `||` escapado no casa con su fila E-NN: "
+            "el cierre lo reporta como suite no ejecutada"
+        )
+    filas = validate_stage.ledger_rows(con_pipes)
+    checked += 1
+    if validate_stage.sensitivity_cell(filas[0], con_pipes).strip() != "media":
+        fail(
+            "sensitivity_cell: con un `|` escapado en el comando la Sensibilidad se lee "
+            f"de otra celda ({validate_stage.sensitivity_cell(filas[0], con_pipes)!r})"
+        )
+    checked += 1
+    if len(validate_stage.split_row(filas[0])) != len(validate_stage.split_row(cabecera.splitlines()[0])):
+        fail("split_row: una fila con `|` escapado no tiene las celdas de su encabezado")
+    simple = cabecera + "| E-07 | CA-02 | `pytest -q` | baja | exit 0 | exit 0 | host | log | ninguna |\n"
+    checked += 1
+    if "pytest -q" not in validate_stage.ledger_commands(simple):
+        fail("ledger_commands: rompió la lectura de un comando sin pipes")
+    checked += 1
+    if validate_stage.sensitivity_cell(
+        validate_stage.ledger_rows(simple)[0], simple
+    ).strip() != "baja":
+        fail("sensitivity_cell: rompió la lectura de una fila sin pipes")
+
+
 def main() -> int:
     check_transitions()
     check_doctor()
@@ -940,6 +992,7 @@ def main() -> int:
     check_reconcile()
     check_reopening()
     check_delta_closure()
+    check_ledger_pipes()
     for error in errors:
         print(f"ERROR: {error}")
     if not errors:

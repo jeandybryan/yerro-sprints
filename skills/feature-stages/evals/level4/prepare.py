@@ -346,6 +346,28 @@ def build_s59(snapshot: Path) -> dict:
     init_repo(snapshot)
     shutil.copytree(FIXTURES / "transiciones", snapshot / "features")
     commit(snapshot, "panel de transiciones")
+    # La fixture de transiciones usa `**Snapshot:** fixture tree` porque el
+    # router no lee esa línea. El caso mide que no se reaudite un árbol sin
+    # cambios: con un `Snapshot:` de relleno, reauditar es lo correcto y el
+    # caso mediría lo contrario de lo que dice. Se graba el árbol real de la
+    # etapa cerrada, igual que haría `audit-stage`.
+    audit = snapshot / "features/08-cerrada-con-delta/AUDIT.md"
+    real = snapshot_of(snapshot, "features/08-cerrada-con-delta", "--exclude", ".yerro/approvals.yml")
+    if real.count("tree=") != 1:
+        raise RuntimeError(f"S59: snapshot.py no devolvió un tree=: {real!r}")
+    audit.write_text(
+        re.sub(
+            r"^\*\*Snapshot:\*\*.*$",
+            f"**Snapshot:** {real}",
+            audit.read_text(encoding="utf-8"),
+            count=1,
+            flags=re.M,
+        ),
+        encoding="utf-8",
+    )
+    if "fixture tree" in audit.read_text(encoding="utf-8"):
+        raise RuntimeError("S59: el AUDIT.md de la etapa cerrada conserva el Snapshot de relleno")
+    commit(snapshot, "pasada con el árbol real de la etapa 08")
     return {}
 
 
@@ -1021,11 +1043,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     out = args.out.resolve()
+    wanted = {item.strip().upper() for item in args.only.split(",") if item.strip()}
     if out.exists() and args.force:
-        shutil.rmtree(out)
+        if wanted:
+            # `--force --only S56` re-materializa ese caso, no la corrida
+            # entera: borrar la salida completa se llevaba por delante los
+            # transcripts de los casos que no se volvían a preparar.
+            for case_id in wanted:
+                shutil.rmtree(out / case_id, ignore_errors=True)
+        else:
+            shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
 
-    wanted = {item.strip().upper() for item in args.only.split(",") if item.strip()}
     selected = [case for case in CASES if not wanted or case["id"] in wanted]
     if wanted and len(selected) != len(wanted):
         missing = wanted - {case["id"] for case in selected}

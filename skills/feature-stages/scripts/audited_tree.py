@@ -26,6 +26,14 @@ un consumidor:
   un panel—, así que la carpeta debe contener un artefacto de etapa
   (`CONCILIACION.md`, `TAREAS.md` o `AUDIT.md`); sin él, sus documentos son
   código como cualquier otro y `README.md` deja de ser un nombre mágico.
+- **El índice del panel** (`README.md` en la raíz del panel): su fila de
+  estado se escribe al cerrar y el snapshot ya lo excluye porque es la raíz de
+  un panel (B-49). Sin esta regla el cruce de alcance lo reclamaba como
+  alcance nuevo y el cierre de una etapa no podía terminar: crear el índice y
+  escribir la fila que lo cierra son el mismo acto. Se reconoce por la
+  vecindad —la carpeta contiene carpetas de etapa de verdad, con artefacto—,
+  no por su nombre: un `README.md` de librería sigue contando, incluso dentro
+  de un `lib/01-export/` cuyo padre tiene carpetas numeradas.
 - **Secretos locales sin versionar** (`.env`, `.env.*`, `*.local`): nunca se
   versionan y declararlos en una tarea empujaría a escribir la credencial en
   el árbol de la etapa (B-46). Un `.env.example` es contrato y sí cuenta.
@@ -111,25 +119,47 @@ def is_stage_folder(folder: Path) -> bool:
     return folder.is_dir() and any((folder / name).is_file() for name in STAGE_ARTIFACTS)
 
 
-def is_registry(path: str, root: Path | None = None) -> bool:
-    """`.yerro/` completo y los documentos de una carpeta de etapa.
+def is_panel_index(folder: Path) -> bool:
+    """¿La carpeta es un panel: tiene etapas de verdad debajo?
 
-    `root` permite comprobar que la carpeta es una etapa (tiene artefacto).
-    Sin `root` —o con una ruta que no existe en disco— se decide por nombre,
-    que es lo que usan las rutas que git nombra pero no ha materializado.
+    Se mira la propia carpeta, no el padre: un `lib/01-export/README.md`
+    cuelga de `lib/`, que a su vez contiene una carpeta con forma `NN-x`,
+    y mirar el padre absolvía ese README de librería. La etapa exige
+    artefacto (`is_stage_folder`), no solo el nombre: si no, cualquier
+    vecina numerada convertía su carpeta en panel.
+    """
+    if not folder.is_dir():
+        return False
+    return any(is_stage_folder(child) for child in folder.iterdir())
+
+
+def is_registry(path: str, root: Path | None = None) -> bool:
+    """`.yerro/` completo, los documentos de una etapa y el índice del panel.
+
+    `root` permite comprobar la vecindad: que la carpeta es una etapa (tiene
+    artefacto) o que el `README.md` es el índice de un panel. Sin `root` —o
+    con una ruta que no existe en disco— se decide por nombre, que es lo que
+    usan las rutas que git nombra pero no ha materializado.
     """
     value = normalize(path)
     if value.startswith(REGISTRY_PREFIXES):
         return True
     parts = parts_of(value)
-    if len(parts) < 2:
+    if not parts:
         return False
     name = parts[-1]
+    folder = root.joinpath(*parts[:-1]) if root is not None else None
+    # El índice del panel: lo escribe el cierre y el snapshot ya lo excluye
+    # por ser la raíz de un panel (B-49). Sin esto, crear el índice y escribir
+    # la fila de la etapa eran alcance nuevo, y la etapa no podía cerrar.
+    if name == "README.md":
+        return folder is not None and is_panel_index(folder)
+    if len(parts) < 2:
+        return False
     if name not in STAGE_DOCUMENTS and not STAGE_DELTA_RE.match(name):
         return False
     if root is None:
         return True
-    folder = root.joinpath(*parts[:-1])
     if not folder.is_dir():
         # La ruta no está materializada: se decide por nombre, como antes. Una
         # etapa recién borrada deja de contar como registro, no como código.

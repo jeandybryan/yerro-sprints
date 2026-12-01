@@ -317,6 +317,79 @@ def check_tooling_ignored() -> None:
         shutil.rmtree(repo, ignore_errors=True)
 
 
+PANEL_TASKS = """# Tareas
+
+**Principal:** sí
+
+## Listado
+
+- [ ] T1 — exportar (CA-01)
+  **Archivos:** `src/export.csv`, `tests/test_export_csv.py`
+  Test-first: sí; Test: pytest -q tests/test_export_csv.py;
+"""
+
+
+def check_panel_index_is_registry() -> None:
+    """B-52/S76: el índice del panel no es alcance nuevo de la etapa.
+
+    El cierre escribe la fila de estado en el `README.md` del panel —y a veces
+    lo crea—. `snapshot.py` ya lo excluía por ser la raíz de un panel (B-49),
+    pero `diff_scope.py` lo reclamaba como alcance nuevo: la etapa no podía
+    cerrar sin declarar el índice en una tarea, y la salida que el gate
+    ofrecía era declarar el índice del panel. El control importa: un
+    `README.md` de librería, sin etapas al lado, sigue contando.
+    """
+    global checked
+    repo = Path(tempfile.mkdtemp(prefix="yerro-diffscope-panel-"))
+    try:
+        init_repo(repo)
+        panel = repo / "features"
+        (panel / "01-x").mkdir(parents=True)
+        (panel / "01-x" / "TAREAS.md").write_text(PANEL_TASKS, encoding="utf-8")
+        (panel / "01-x" / "CONCILIACION.md").write_text("# Conciliación\n", encoding="utf-8")
+        (repo / "lib" / "01-export").mkdir(parents=True)
+        (repo / "lib" / "01-export" / "README.md").write_text("docs\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "panel y librería")
+
+        (panel / "README.md").write_text(
+            "| # | Carpeta | Estado |\n|---|---------|--------|\n| 01 | 01-x | implementando |\n",
+            encoding="utf-8",
+        )
+        checked += 1
+        result = run(repo, "features/01-x")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: el índice del panel contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # El índice de la propia etapa, y la fila que se edita, tampoco.
+        (panel / "01-x" / "README.md").write_text("| etapa | estado |\n", encoding="utf-8")
+        checked += 1
+        result = run(repo, "features/01-x")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: el README de la etapa contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # Control: el README de una librería numerada sigue siendo código.
+        (repo / "lib" / "01-export" / "README.md").write_text("docs v2\n", encoding="utf-8")
+        checked += 1
+        result = run(repo, "features/01-x")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if payload.get("undeclared") != ["lib/01-export/README.md"]:
+            fail(
+                "diff_scope: el README de una librería se absolvió como índice de panel "
+                f"(obtuvo {payload.get('undeclared')})"
+            )
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+
+
 def check_undeclared(repo: Path) -> None:
     """Un archivo que ninguna tarea declara es alcance nuevo: exit 1."""
     global checked
@@ -960,6 +1033,7 @@ def main() -> int:
         check_local_secrets_ignored(work)
         check_bytecode_ignored()
         check_tooling_ignored()
+        check_panel_index_is_registry()
         check_undeclared(work)
         check_untracked(work)
         check_committed_change_is_seen()

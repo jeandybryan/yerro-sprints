@@ -65,6 +65,12 @@ python3 <skills-root>/feature-stages/scripts/snapshot.py <repo> --exclude <featu
 python3 <skills-root>/feature-stages/scripts/validate_stage.py <stage> --repo <repo>
 ```
 
+`snapshot.py` and `diff_scope.py` read one policy for what is not the audited
+tree —stage documents, `.yerro/`, the agent tooling that travels with the repo
+(`.agents/`, `skills-lock.json`), local secrets, Finder noise and Python
+bytecode— from `scripts/audited_tree.py` (B-52). Updating the skill does not
+reopen the stage; `.claude/` and `.cursor/` do count as code.
+
 ## Gates
 
 A stage is ready to implement only with closed conciliation, stable CA IDs,

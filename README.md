@@ -12,11 +12,11 @@ No hace falta armar comandos: pegale este prompt a tu agente.
 
 ```text
 Instalá las seis skills de YerroSprints (github.com/jeandybryan/yerro-sprints)
-en este proyecto, fijadas al tag v0.5.3.
+en este proyecto, fijadas al tag v0.6.0.
 
 1. Pedime el host (Cursor, Claude Code, Codex u otro).
 2. Instalá con el CLI `skills`:
-   npx skills add 'jeandybryan/yerro-sprints#v0.5.3' --skill '*' --agent <host> --copy --yes
+   npx skills add 'jeandybryan/yerro-sprints#v0.6.0' --skill '*' --agent <host> --copy --yes
    Si el proyecto usa pnpm, usá `pnpm dlx` en lugar de `npx`.
 3. Comprobá que aparezcan las seis: identify-feature-stages, feature-stages,
    conciliate-stage, generate-stage-tasks, implement-stage y audit-stage.
@@ -30,7 +30,7 @@ actualizar a otro tag.
 
 Si preferís hacerlo a mano, los comandos están en
 [CONTRIBUTING.md](CONTRIBUTING.md#instalación) y la versión vigente es
-[`v0.5.3`](https://github.com/jeandybryan/yerro-sprints/releases/tag/v0.5.3).
+[`v0.6.0`](https://github.com/jeandybryan/yerro-sprints/releases/tag/v0.6.0).
 
 ## Cómo se usa
 
@@ -135,7 +135,7 @@ artefactos.
 ## Actualización y versionado
 
 - [Keep a Changelog](CHANGELOG.md) y [SemVer](https://semver.org/lang/es/).
-- Última versión: [`v0.5.3`](https://github.com/jeandybryan/yerro-sprints/releases/tag/v0.5.3).
+- Última versión: [`v0.6.0`](https://github.com/jeandybryan/yerro-sprints/releases/tag/v0.6.0).
 - Para actualizar, vuelve a correr el prompt con el tag nuevo: `npx skills add`
   reescribe `skills-lock.json` y el lock sigue ese ref.
 - Inspeccioná cualquier script antes de ejecutarlo. No publiques secretos,

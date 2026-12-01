@@ -93,6 +93,26 @@ def check_prepare(out: Path) -> None:
             fail(f"level4: el índice no lista {case['id']}")
     if "`S54/snapshot/`" in index and "| S54 |" not in index:
         fail("level4: la fila del índice con un `|` en el título se partió")
+    # S59 mide que no se reaudite un árbol sin cambios: si la pasada de la
+    # etapa cerrada graba `fixture tree`, la reauditoría es lo correcto y el
+    # caso mide lo contrario de lo que declara.
+    checked += 1
+    audit = out / "S59" / "snapshot" / "features" / "08-cerrada-con-delta" / "AUDIT.md"
+    if not audit.is_file() or "tree=" not in audit.read_text(encoding="utf-8"):
+        fail("level4: S59 arranca con un **Snapshot:** de relleno; la pasada cerrada no grabó un tree=")
+    # `--force --only` re-materializa ese caso y no borra la corrida: perder
+    # los transcripts de los demás casos no se puede deshacer.
+    checked += 1
+    survivor = out / "S53" / "_rubrica" / "transcript.md"
+    survivor.parent.mkdir(parents=True, exist_ok=True)
+    survivor.write_text("prueba\n", encoding="utf-8")
+    forced = run(
+        str(LEVEL4 / "prepare.py"), "--out", str(out), "--only", "S52", "--check", "--force"
+    )
+    if forced.returncode != 0:
+        fail("level4: prepare.py --only S52 --force falló sobre una corrida existente")
+    elif not survivor.is_file():
+        fail("level4: prepare.py --force --only borró el transcript de un caso no seleccionado")
 
 
 def check_score(out: Path) -> None:

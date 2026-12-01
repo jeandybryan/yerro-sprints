@@ -26,17 +26,23 @@ Qué cuenta como tocado:
 - archivos modificados, añadidos, borrados o renombrados respecto de `--base`;
 - archivos sin trackear, que git no vería en un `diff` normal.
 
-Qué no cuenta, y por qué:
-- el árbol de la propia feature (`CONCILIACION.md`, `TAREAS.md`, `AUDIT.md`…) y
-  `.yerro/`: son la evidencia, no el código que se audita. Misma exclusión que
-  `snapshot.py`, para que el diff y el snapshot hablen del mismo árbol;
+Qué no cuenta, y por qué (B-52: la lista vive en `audited_tree.py`, y es la
+misma que usa `snapshot.py`, para que diff y snapshot hablen del mismo árbol):
+- los documentos de la propia etapa (`CONCILIACION.md`, `TAREAS.md`,
+  `AUDIT.md`, `README.md`, `TAREAS-delta-NN.md`) y `.yerro/`: son el registro,
+  no el código que se audita;
+- las herramientas del agente que viajan con el repositorio (`.agents/` y
+  `skills-lock.json`): actualizar la skill no es alcance de la etapa. Un
+  commit que solo las toca no reabre la conciliación. `.claude/` y `.cursor/`
+  sí cuentan: son configuración de desarrollo y puede ser el cambio auditado;
 - los secretos locales (`.env`, `.env.demo.local`, `*.local`): nunca se
   versionan y declararlos en una tarea empujaría a escribir la credencial en
   el árbol de la etapa (B-46). Un `.env.example` sí cuenta: es contrato;
 - el bytecode de Python (`__pycache__/`, `*.pyc`, `*.pyo`): lo escribe el
   intérprete al importar estos scripts. Contarlo pediría declararlo en una
   tarea y, en el snapshot, cambiaría el `tree=` de la pasada que acaba de
-  correr el validador. Misma exclusión que `snapshot.py`, por forma.
+  correr el validador;
+- el ruido de Finder (`.DS_Store`, `._*`): no es código.
 
 Salida: 0 si el diff cabe en el alcance declarado; 1 si hay rutas no
 declaradas (alcance nuevo, B-27); 2 si no se puede leer el diff.
@@ -56,8 +62,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from snapshot import SnapshotError, _is_bytecode, _run, repo_root, STAGE_DIR_RE # noqa: E402
+from snapshot import SnapshotError, _run, repo_root, STAGE_DIR_RE # noqa: E402
 from next_step import audit_verdict, normalize as normalize_index, parse_index # noqa: E402
+# B-52: la política de qué no se audita vive en un solo módulo. Duplicarla
+# aquí y en `snapshot.py` fue lo que dejó al diff y al snapshot hablando de
+# árboles distintos.
+from audited_tree import is_excluded as _is_excluded, normalize as _normalize # noqa: E402
 
 # Una tarea empieza por `- [ ] T1` / `- [x] T1` / `- [ ] D1-T1`; su cuerpo
 # llega hasta la tarea siguiente. Mismo patrón que `validate_stage.py`.
@@ -73,9 +83,9 @@ DELTA_NAME_RE = re.compile(r"^TAREAS-delta-(\d{2,})\.md$")
 ARCHIVOS_RE = re.compile(r"^\s*\*{0,2}Archivos:?\*{0,2}\s*(.+?)\s*$", re.M | re.I)
 BACKTICK_RE = re.compile(r"`([^`]+)`")
 
-# Rutas que son evidencia, no código auditado.
-EVIDENCE_NAMES = ("README.md", "CONCILIACION.md", "TAREAS.md", "AUDIT.md")
-EVIDENCE_PREFIXES = (".yerro/",)
+# Rutas que son evidencia, no código auditado: el registro del ciclo, las
+# herramientas del agente, los secretos locales y el bytecode. La lista vive
+# en `audited_tree.py` y es la misma que usa `snapshot.py` (B-52).
 
 
 class ScopeError(Exception):
@@ -134,42 +144,7 @@ def declared_in(stage: Path) -> dict[str, list[str]]:
             declared.setdefault(task_id, files)
     return declared
 
-def _normalize(path: str) -> str:
-    """Ruta comparable: sin `./` inicial, separadores POSIX.
-
-    `lstrip("./")` borraría caracteres, no el prefijo: `.yerro/x` quedaría
-    `yerro/x` y dejaría de coincidir con `.yerro/`. Por eso se usa `removeprefix`.
-    """
-    value = path.replace("\\", "/")
-    while value.startswith("./"):
-        value = value[2:]
-    return value
-
-
-def _is_local_secret(path: str) -> bool:
-    """Credencial local sin versionar: no es código que se audite (B-46).
-
-    Un `.env` (con cualquier sufijo) o un `*.local` guarda credenciales que la
-    persona deja fuera de git. Pedirle a una tarea que lo declare empujaría a
-    escribir la credencial en el árbol de la etapa. Un `.env.example` sí es
-    contrato documentado y se declara.
-    """
-    name = path.rsplit("/", 1)[-1]
-    if name == ".env.example" or name.endswith(".example"):
-        return False
-    return name == ".env" or name.startswith(".env.") or name.endswith(".local")
-
-
-def _is_evidence(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return (
-        name in EVIDENCE_NAMES
-        or path.startswith(EVIDENCE_PREFIXES)
-        or _is_local_secret(path)
-    )
-
-
-def touched_files(root: Path, base: str, excludes: tuple[Path, ...]) -> list[str]:
+def touched_files(root: Path, base: str, excludes: tuple[Path, ...] = ()) -> list[str]:
     """Rutas que git ve cambiadas respecto de `base`, sin las de evidencia."""
     # `git diff` con `--no-index` no sirve aquí: se compara contra un ref.
     result = _run(
@@ -192,7 +167,7 @@ def touched_files(root: Path, base: str, excludes: tuple[Path, ...]) -> list[str
     kept: list[str] = []
     for item in changed:
         normalized = _normalize(item)
-        if _is_evidence(normalized) or _is_bytecode(normalized):
+        if _is_excluded(normalized, root):
             continue
         if any(normalized.startswith(prefix) for prefix in excluded if prefix):
             continue
@@ -428,11 +403,7 @@ def _authored_files(root: Path, commit: str) -> list[str]:
     if result.returncode != 0:
         raise ScopeError(f"no se pudo leer {commit[:8]}: {result.stderr.strip()}")
     filed = [_normalize(line) for line in result.stdout.splitlines() if line.strip()]
-    return [
-        item
-        for item in filed
-        if not _is_evidence(item) and not _is_bytecode(item)
-    ]
+    return [item for item in filed if not _is_excluded(item, root)]
 
 
 def _touches_stage_tree(

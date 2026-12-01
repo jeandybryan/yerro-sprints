@@ -20,6 +20,17 @@ medio` sobre una conciliación en `bajo`; el fixture se corrigió a riesgo bajo 
 la corrida se repitió. El reporte agregado se conserva fuera del paquete, en la
 evidencia del release.
 
+La corrida del 2026-12-01 (commit `cd8428c`,
+`cheaper-inference/deepseek-v4.1-flash-1017`, opencode v2.4.2) cerró los
+**18 casos retenidos** (S52–S63, S66–S71): última corrida 18/18, 61/61
+expectations, sin falso cierre. Tres casos se corrieron dos veces y la varianza
+se conserva al lado del reporte: S59 1/3 → 3/3 (la fixture grababa
+`**Snapshot:** fixture tree`; ahora graba el `tree=` real), S62 1/3 → 3/3 y
+S66 3/4 → 4/4 (las dos primeras fallaron por medir el árbol sobre un export y por
+ejecutar `validate_stage.py` con la ruta sin `features/`). S56 encontró el
+defecto que este release corrige: `snapshot.py` excluía el índice del panel y
+`diff_scope.py` lo reclamaba como alcance nuevo.
+
 Cada caso mide una **decisión del agente**, no el script: el script ya está
 cubierto por el nivel 1 (`test_diff_scope.py`, `test_snapshot.py`,
 `test_evidence.py`, `test_next_step.py`). Lo que el nivel 4 añade es si el

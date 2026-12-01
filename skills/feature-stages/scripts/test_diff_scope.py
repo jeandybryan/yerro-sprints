@@ -233,6 +233,163 @@ def check_bytecode_ignored() -> None:
         shutil.rmtree(repo, ignore_errors=True)
 
 
+def check_tooling_ignored() -> None:
+    """B-52: actualizar la skill no es alcance nuevo de la etapa.
+
+    Cuando las skills viven dentro del repositorio del consumidor
+    (`.agents/skills/`), `npx skills update` toca solo esa carpeta y su
+    lockfile. Antes del módulo único, cada actualización abría `ERROR` de
+    B-27 por una docena de rutas que no son código, y el cierre pedía
+    declararlas o reabrir la conciliación. El control importa tanto como el
+    caso: un archivo de producto sin declarar sigue bloqueando, y `.claude/`
+    y `.cursor/` —configuración de desarrollo, no el instalador— cuentan
+    como código. La exclusión no apaga el gate.
+    """
+    global checked
+    repo = Path(tempfile.mkdtemp(prefix="yerro-diffscope-tooling-"))
+    try:
+        init_repo(repo)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "abre la etapa")
+
+        skills = repo / ".agents" / "skills" / "feature-stages" / "scripts"
+        skills.mkdir(parents=True)
+        (skills / "snapshot.py").write_text("nueva version\n", encoding="utf-8")
+        (repo / "skills-lock.json").write_text('{"version": 1}\n', encoding="utf-8")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: actualizar la skill contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # El mismo commit, commiteado: git lo ve en el diff contra la base.
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "instala la skill")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: una skill ya commiteada contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # Control: el producto sin declarar sigue bloqueando.
+        (repo / "src" / "intruso.py").write_text("codigo\n", encoding="utf-8")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 1 or payload.get("undeclared") != ["src/intruso.py"]:
+            fail(
+                "diff_scope: excluir la herramienta apagó el gate de alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # `.claude/` y `.cursor/` son configuración de desarrollo del proyecto,
+        # no el layout del instalador: si el producto los versiona, se auditan.
+        (repo / "src" / "intruso.py").unlink()
+        (repo / ".claude").mkdir()
+        (repo / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if payload.get("undeclared") != [".claude/settings.json"]:
+            fail(
+                "diff_scope: .claude/ es configuración del proyecto y no se absuelve "
+                f"(obtuvo {payload.get('undeclared')})"
+            )
+        (repo / ".claude" / "settings.json").unlink()
+
+        # El ruido de Finder tampoco es código.
+        (repo / ".DS_Store").write_bytes(b"\x00finder")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: el .DS_Store de Finder contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+
+
+PANEL_TASKS = """# Tareas
+
+**Principal:** sí
+
+## Listado
+
+- [ ] T1 — exportar (CA-01)
+  **Archivos:** `src/export.csv`, `tests/test_export_csv.py`
+  Test-first: sí; Test: pytest -q tests/test_export_csv.py;
+"""
+
+
+def check_panel_index_is_registry() -> None:
+    """B-52/S76: el índice del panel no es alcance nuevo de la etapa.
+
+    El cierre escribe la fila de estado en el `README.md` del panel —y a veces
+    lo crea—. `snapshot.py` ya lo excluía por ser la raíz de un panel (B-49),
+    pero `diff_scope.py` lo reclamaba como alcance nuevo: la etapa no podía
+    cerrar sin declarar el índice en una tarea, y la salida que el gate
+    ofrecía era declarar el índice del panel. El control importa: un
+    `README.md` de librería, sin etapas al lado, sigue contando.
+    """
+    global checked
+    repo = Path(tempfile.mkdtemp(prefix="yerro-diffscope-panel-"))
+    try:
+        init_repo(repo)
+        panel = repo / "features"
+        (panel / "01-x").mkdir(parents=True)
+        (panel / "01-x" / "TAREAS.md").write_text(PANEL_TASKS, encoding="utf-8")
+        (panel / "01-x" / "CONCILIACION.md").write_text("# Conciliación\n", encoding="utf-8")
+        (repo / "lib" / "01-export").mkdir(parents=True)
+        (repo / "lib" / "01-export" / "README.md").write_text("docs\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "panel y librería")
+
+        (panel / "README.md").write_text(
+            "| # | Carpeta | Estado |\n|---|---------|--------|\n| 01 | 01-x | implementando |\n",
+            encoding="utf-8",
+        )
+        checked += 1
+        result = run(repo, "features/01-x")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: el índice del panel contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # El índice de la propia etapa, y la fila que se edita, tampoco.
+        (panel / "01-x" / "README.md").write_text("| etapa | estado |\n", encoding="utf-8")
+        checked += 1
+        result = run(repo, "features/01-x")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: el README de la etapa contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        # Control: el README de una librería numerada sigue siendo código.
+        (repo / "lib" / "01-export" / "README.md").write_text("docs v2\n", encoding="utf-8")
+        checked += 1
+        result = run(repo, "features/01-x")
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if payload.get("undeclared") != ["lib/01-export/README.md"]:
+            fail(
+                "diff_scope: el README de una librería se absolvió como índice de panel "
+                f"(obtuvo {payload.get('undeclared')})"
+            )
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+
+
 def check_undeclared(repo: Path) -> None:
     """Un archivo que ninguna tarea declara es alcance nuevo: exit 1."""
     global checked
@@ -875,6 +1032,8 @@ def main() -> int:
         check_evidence_ignored(work)
         check_local_secrets_ignored(work)
         check_bytecode_ignored()
+        check_tooling_ignored()
+        check_panel_index_is_registry()
         check_undeclared(work)
         check_untracked(work)
         check_committed_change_is_seen()

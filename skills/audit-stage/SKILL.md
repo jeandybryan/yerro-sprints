@@ -56,6 +56,13 @@ before opening files; everything it omits is listed with its reason.
    counting it would force a new pass for one cell. Paste the output as-is; do
    not strip that exclusion.
 
+The audited tree is the product code: `audited_tree.py` also removes the
+agent tooling that travels with the repo (`.agents/`, `skills-lock.json`),
+local secrets, Finder noise and Python bytecode from both the snapshot and
+the diff (B-52). Those paths never appear in `exclude=` — they are policy,
+not an exclusion of this repo — and installing the skill does not invalidate
+a pass. `.claude/` and `.cursor/` are project configuration and do count.
+
    The approval lives in `.yerro/approvals.yml`, a versioned file the person
    edits. Never write it: a signature the agent can type is not a signature.
    Closing needs the **plan signature** (`base=`, given when conciliation

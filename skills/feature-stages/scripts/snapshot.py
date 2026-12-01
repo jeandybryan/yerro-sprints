@@ -26,12 +26,19 @@ escribirlos en la vecina cambiaría el árbol auditado y obligaría a repetir la
 pasada sin un cambio de código. Un archivo del panel que no es de etapa —un
 fichero compartido, código— sigue contando.
 
-El bytecode de Python tampoco entra: `__pycache__/` y `*.pyc` / `*.pyo`. Lo
-escribe el intérprete al importar, y las skills viven dentro del repositorio
-que se audita. Si ese repositorio no ignora `__pycache__` —un consumidor que
-no es un proyecto Python no lo tiene en `.gitignore`— correr el validador
-cambia el `tree=` de la pasada que acaba de medir. Se saca por forma, esté o
-no versionado.
+B-52: el árbol auditado es **el código del producto**. `audited_tree.py` es la
+política única —la misma que `diff_scope.py`— y saca por forma, sin que nadie
+tenga que pasarlas: las herramientas del agente que viajan con el repositorio
+(`.agents/` y `skills-lock.json`), `.yerro/` y los documentos de etapa, los
+secretos locales, el ruido de Finder (`.DS_Store`, `._*`) y el bytecode de
+Python (`__pycache__/`, `*.pyc` / `*.pyo`). Las dos últimas razones son las
+mismas de antes: las skills viven dentro del repositorio que se audita, y si
+ese repositorio no ignora `__pycache__` —un consumidor que no es un proyecto
+Python no lo tiene en `.gitignore`— correr el validador cambiaría el `tree=`
+de la pasada que acaba de medir. Con `.agents/` dentro, cada `npx skills
+update` movía el árbol sin cambiar una línea de producto. Se saca por forma,
+esté o no versionado. Estas rutas no se escriben en `exclude=`: son la
+política del paquete, no una exclusión de este repositorio.
 
 Salida canónica, apta para pegar después de `**Snapshot:**`:
 
@@ -54,6 +61,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# B-52: la política de qué no se audita vive en `audited_tree.py`, la misma
+# que usa `diff_scope.py`. Duplicarla aquí fue lo que dejó al diff
+# absolviendo rutas que el snapshot seguía contando en el `tree=`.
+from audited_tree import is_bytecode as _is_bytecode, is_excluded as _is_excluded, normalize as _normalize_path # noqa: E402
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # Una carpeta de etapa dentro del panel: `07-agente-chat`, `01-export`.
@@ -149,20 +162,6 @@ def documentation(path: Path, excludes: tuple[Path, ...]) -> set[Path]:
     return found
 
 
-def _is_bytecode(path: str) -> bool:
-    """Un `__pycache__` o un `*.pyc`/`*.pyo` es ejecución, no código auditado.
-
-    Importar un módulo escribe el bytecode junto al fuente. Contarlo en el
-    árbol haría que la pasada quedara obsoleta por haber corrido el propio
-    validador, y el cruce pediría declararlo en una tarea. Se reconoce por
-    forma: el directorio `__pycache__` entero y cualquier `*.pyc` o `*.pyo`.
-    """
-    normalized = path.replace("\\", "/")
-    parts = [part for part in normalized.split("/") if part and part not in (".",)]
-    name = parts[-1] if parts else normalized
-    return "__pycache__" in parts or name.endswith((".pyc", ".pyo"))
-
-
 def _cached_paths(root: Path, env: dict[str, str]) -> list[str]:
     listed = _run(root, ["ls-files", "--cached", "-z"], env=env)
     if listed.returncode != 0:
@@ -228,41 +227,53 @@ def identity(path: Path, excludes: tuple[Path, ...] = ()) -> str:
     work = Path(tempfile.mkdtemp(prefix="yerro-snapshot-"))
     env = os.environ.copy()
     env["GIT_INDEX_FILE"] = str(work / "index")
-    # El `dirty=` compara el árbol auditado con HEAD. Si HEAD ya contiene
-    # bytecode, hay que sacarlo también de ese lado: si no, commitear un
-    # `.pyc` —`git add -A` en un repo sin esa línea en `.gitignore`— deja la
-    # pasada en `dirty=si` sin haber cambiado código. Sin bytecode en HEAD la
-    # comparación es la de siempre, para no mover el `dirty=` de las pasadas
-    # ya grabadas.
+
+    def policy_paths() -> list[str]:
+        """Rutas del índice temporal fuera del árbol auditado por su forma.
+
+        B-52: es la misma pregunta que contesta `touched_files` en el diff.
+        No entran en `exclude=`: la política no es una exclusión de este
+        repositorio y grabarla movería la casilla de las pasadas ya escritas.
+        """
+        return [
+            item
+            for item in _cached_paths(root, env)
+            if _is_excluded(_normalize_path(item), root)
+        ]
+
+    # El `dirty=` compara el árbol auditado con HEAD. Lo que la política saca
+    # del árbol hay que sacarlo también de ese lado: si HEAD ya contiene
+    # bytecode o una carpeta `.agents/`, commitearlo —`git add -A` en un repo
+    # sin esas líneas en `.gitignore`— dejaría la pasada en `dirty=si` sin
+    # haber cambiado código. Sin nada excluido en HEAD la comparación es la de
+    # siempre, para no mover el `dirty=` de las pasadas ya grabadas.
     comparable = head_tree
     try:
         read_args = ["read-tree", head_sha] if head_sha != "sin-head" else ["read-tree", "--empty"]
         read = _run(root, read_args, env=env)
         if read.returncode != 0:
             raise SnapshotError(f"git read-tree falló: {read.stderr.strip()}")
-        head_bytecode = [item for item in _cached_paths(root, env) if _is_bytecode(item)]
+        head_excluded = policy_paths()
         added = _run(root, ["add", "-A", "--", "."], env=env)
         if added.returncode != 0:
             raise SnapshotError(f"git add falló: {added.stderr.strip()}")
-        _force_remove(
-            root,
-            env,
-            [item for item in _cached_paths(root, env) if _is_bytecode(item)],
-        )
+        _force_remove(root, env, policy_paths())
+        by_argument: list[str] = []
         if relative_excludes:
             listed = _run(root, ["ls-files", "--cached", "-z", "--", *relative_excludes], env=env)
             if listed.returncode != 0:
                 raise SnapshotError(f"git ls-files falló: {listed.stderr.strip()}")
-            _force_remove(root, env, [item for item in listed.stdout.split("\0") if item])
+            by_argument = [item for item in listed.stdout.split("\0") if item]
+            _force_remove(root, env, by_argument)
         written = _run(root, ["write-tree"], env=env)
         if written.returncode != 0:
             raise SnapshotError(f"git write-tree falló: {written.stderr.strip()}")
         tree = written.stdout.strip()
-        if head_bytecode:
+        if head_excluded:
             reread = _run(root, ["read-tree", head_sha], env=env)
             if reread.returncode != 0:
                 raise SnapshotError(f"git read-tree falló: {reread.stderr.strip()}")
-            _force_remove(root, env, head_bytecode)
+            _force_remove(root, env, head_excluded)
             baseline = _run(root, ["write-tree"], env=env)
             if baseline.returncode != 0:
                 raise SnapshotError(f"git write-tree falló: {baseline.stderr.strip()}")

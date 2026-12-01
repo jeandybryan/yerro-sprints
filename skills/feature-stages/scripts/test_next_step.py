@@ -941,7 +941,7 @@ def check_ledger_pipes() -> None:
     - una fila sin `|` escapado conserva su lectura (control).
     """
     global checked
-    comando = 'cd gateway && for f in detector/test_*.py; do detector/.venv/bin/python3 "$f" || exit 1; done'
+    comando = 'cd app && for f in tests/test_*.py; do python3 "$f" || exit 1; done'
     escapado = comando.replace("|", "\\|")
     cabecera = (
         "| ID | CA | Procedimiento/comando | Sensibilidad | Esperado | Observado/exit "

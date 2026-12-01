@@ -37,6 +37,7 @@ from next_step import (  # noqa: E402
     parse_state,
     read,
     reopening_reason,
+    split_cells,
 )
 
 STAGE_DIR_RE = re.compile(r"^\d{2}-[a-z0-9][a-z0-9-]*$")
@@ -81,7 +82,7 @@ def parse_table(text: str, columns: tuple[str, ...]) -> list[dict[str, str]]:
             if header is not None and rows:
                 return rows
             continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        cells = [cell.strip() for cell in split_cells(line)]
         if header is None:
             if all(column in cells for column in columns):
                 header = cells

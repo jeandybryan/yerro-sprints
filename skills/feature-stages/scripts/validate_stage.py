@@ -407,7 +407,17 @@ def declared_runners(conciliation: str) -> list[str]:
     if not match:
         return []
     items = [item.strip() for item in re.split(r"[|,]", match.group(1)) if item.strip()]
-    return [re.sub(r"\s*\([^)]*\)\s*$", "", item).strip() for item in items]
+    # B-53: la plantilla escribe el runner entre acentos (`pnpm test`) y un
+    # `Test:` escrito a mano los pierde. `runner_command` ya limpia ese lado;
+    # comparar el runner crudo con el comando limpio convertía en aviso un
+    # `Test:` correcto en todas las tareas de la etapa. El acento se quita
+    # antes de recortar la aclaración: `vitest (con cobertura)` llega como
+    # ``vitest (con cobertura)`` y el paréntesis queda después del acento.
+    cleaned = []
+    for item in items:
+        item = item.strip().strip("`").strip()
+        cleaned.append(re.sub(r"\s*\([^)]*\)\s*$", "", item).strip())
+    return cleaned
 
 
 def declares_approvals(snapshot: str) -> bool:

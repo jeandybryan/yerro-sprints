@@ -173,7 +173,7 @@ def command_column(audit: str) -> int | None:
     for line in audit.splitlines():
         if "|" not in line:
             continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        cells = split_cells(line)
         for index, cell in enumerate(cells):
             if COMMAND_HEADER_RE.search(cell):
                 return index

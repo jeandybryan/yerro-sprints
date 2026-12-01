@@ -24,6 +24,12 @@ from pathlib import Path
 
 from tasks import pending as pending_tasks
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# B-56: el corte de celda vive en un solo lugar. Otras cuatro funciones de este
+# paquete leían tablas partiendo por `|` crudo y no veían el `\|` que
+# `evidence.py` escribe; un comando con alternancia llegaba mutilado.
+from evidence import split_cells # noqa: E402
+
 TRABAJANDO = "trabajando"
 VERIFICANDO = "verificando"
 DECLARADA_CERRADA = "declarada-cerrada"
@@ -74,7 +80,7 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 def cell_values(line: str) -> list[str]:
-    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+    return split_cells(line)
 
 def section(text: str, heading: str) -> str:
     """Cuerpo de una sección de nivel 2, sin incluir el encabezado."""

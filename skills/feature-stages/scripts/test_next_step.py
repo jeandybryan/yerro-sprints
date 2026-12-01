@@ -29,6 +29,10 @@ import validate_stage  # noqa: E402
 errors: list[str] = []
 checked = 0
 
+# B-56: `command_column` vive en evidence.py y es el dueño del corte de celda.
+import evidence # noqa: E402
+
+
 CASES = [
     # fixture, etapa, estado esperado, skill esperada, códigos de bloqueo esperados
     ("transiciones", "01-corte", TRABAJANDO, "conciliate-stage", []),
@@ -977,6 +981,61 @@ def check_ledger_pipes() -> None:
         fail("sensitivity_cell: rompió la lectura de una fila sin pipes")
 
 
+def check_ledger_command_column() -> None:
+    """B-56: el encabezado que nombra el comando también viaja escapado.
+
+    `command_column` localiza la columna del comando en el encabezado. Mientras
+    partía la fila por el `|` crudo, un encabezado con un escape movía el índice
+    y el validador leía otra columna como comando; la etapa quedaba con la
+    «suite de referencia» sin fila que la demuestre.
+    """
+    global checked
+    cabecera = (
+        "| ID | CA | Procedimiento/comando | Sensibilidad | Esperado | "
+        "Observado/exit | Entorno y timestamp | Artefacto/log | Limitación |\n"
+    )
+    checked += 1
+    if evidence.command_column(cabecera) != 2:
+        fail(
+            "command_column: no encuentra la columna del comando en el encabezado "
+            f"({evidence.command_column(cabecera)!r})"
+        )
+    # La misma fila con el escape que `evidence.py run` escribe de verdad.
+    escapada = cabecera + (
+        "| E-09 | CA-01 | `grep -E \"a\\|b\" log` | media | exit 0 | exit 0 "
+        "| host | log | ninguna |\n"
+    )
+    fila = validate_stage.ledger_rows(escapada)[0]
+    checked += 1
+    if validate_stage.split_row(fila)[2] != "`grep -E \"a\\|b\" log`":
+        fail(
+            "split_row: la celda del comando no llega intacta con un `|` escapado "
+            f"({validate_stage.split_row(fila)[2]!r})"
+        )
+
+
+def check_declared_runners() -> None:
+    """B-53: el runner declarado con acentos aparea con su `Test:`.
+
+    `**Runners:** `pnpm test`` declara `pnpm test`; `runner_command` ya limpia
+    los acentos del `Test:`. Sin limpiar el mismo lado, todas las tareas de la
+    etapa avisaban «no empieza por un runner declarado en **Runners:**».
+    """
+    global checked
+    conciliacion = "**Runners:** `pnpm test`, `vitest (con cobertura)`\n"
+    declarados = validate_stage.declared_runners(conciliacion)
+    checked += 1
+    if declarados != ["pnpm test", "vitest"]:
+        fail(f"declared_runners no limpia los acentos ni la aclaración: {declarados}")
+    checked += 1
+    if not validate_stage.is_runner("pnpm test tests/unit/x.spec.ts", declarados):
+        fail("is_runner: un `Test:` correcto no casa con su runner declarado")
+    # Control: un runner distinto sigue sin casar.
+    checked += 1
+    if validate_stage.is_runner("go test ./...", declarados):
+        fail("is_runner: un comando ajeno casa con un runner declarado")
+
+
 def main() -> int:
     check_transitions()
     check_doctor()
@@ -993,6 +1052,8 @@ def main() -> int:
     check_reopening()
     check_delta_closure()
     check_ledger_pipes()
+    check_ledger_command_column()
+    check_declared_runners()
     for error in errors:
         print(f"ERROR: {error}")
     if not errors:

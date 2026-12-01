@@ -61,7 +61,7 @@ def package_skips_contract() -> tuple[tuple[str, str], ...]:
         return ()
     rows = []
     for line in match.group(1).splitlines():
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        cells = [cell.strip() for cell in next_step.split_cells(line)]
         if len(cells) < 2 or cells[0] in ("Ruta", "---"):
             continue
         path = cells[0].strip("`")

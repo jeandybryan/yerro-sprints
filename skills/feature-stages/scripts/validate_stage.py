@@ -203,12 +203,13 @@ SNAPSHOT_PARTS_RE = re.compile(
 def same_identity(recorded: str, current: str) -> bool:
     """¿Las dos líneas describen el mismo árbol auditado?
 
-    Se delega en `snapshot.code_identity`: la identidad es `tree=`, `dirty=`
-    y `exclude=`, y `head=` es el commit desde el que se partió. Comparar
-    `head=` hace que un commit que solo escribe la etapa, el índice del panel
-    o la aprobación —rutas excluidas del árbol— invalide una pasada que
-    auditó exactamente el mismo código, y manda a reauditar sin que nada
-    haya cambiado.
+    Se delega en `snapshot.code_identity`: la identidad es el `tree=`, y
+    `head=` es el commit desde el que se partió. Comparar `head=` hace que un
+    commit que solo escribe la etapa, el índice del panel o la aprobación
+    —rutas excluidas del árbol— invalide una pasada que auditó exactamente el
+    mismo código, y manda a reauditar sin que nada haya cambiado. El `dirty=`
+    tampoco se compara: el árbol ya contiene el contenido, y el flag grabado
+    por el cálculo viejo podía ser falso (B-53).
     """
     return code_identity(recorded) == code_identity(current)
 
@@ -226,10 +227,7 @@ def snapshot_mismatch(recorded: str, current: str) -> str:
     after = SNAPSHOT_PARTS_RE.search(current)
     if not before or not after:
         return f"la pasada auditó {recorded} y el árbol actual es {current}; reauditar"
-    same_tree = (
-        before.group("tree").lower() == after.group("tree").lower()
-        and before.group("dirty").lower() == after.group("dirty").lower()
-    )
+    same_tree = before.group("tree").lower() == after.group("tree").lower()
     same_head = before.group("head").lower() == after.group("head").lower()
     same_excludes = before.group("exclude").lower() == after.group("exclude").lower()
     declared = {

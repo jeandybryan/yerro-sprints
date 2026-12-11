@@ -5,6 +5,12 @@ Todos los cambios notables de este proyecto se documentan en este archivo.
 El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el proyecto adhiere a [Semantic Versioning](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Corregido
+
+- **Un repositorio limpio salía `dirty=si` si la exclusión caía sobre ficheros versionados.** `snapshot.py` calcula el `dirty=` comparando el árbol auditado con una línea base construida desde `HEAD`. La política de `audited_tree.py` se quitaba de los dos lados, pero una exclusión por argumento —el panel de una etapa o su carpeta, que se commitean— se quitaba **solo** del árbol (`_force_remove(root, env, by_argument)`) y no de `HEAD`: el árbol perdía los ficheros versionados que la línea base conservaba y `tree != comparable` marcaba `si` sin un solo cambio sin commitear. No es un caso exótico: cualquier exclusión sobre contenido versionado lo disparaba, y una pasada podía grabar `dirty=si` sobre un árbol idéntico al actual, de modo que el flag no describía el repositorio. Ahora la línea base pierde lo mismo que el árbol —recalculado sobre `HEAD`, porque `by_argument` sale del árbol de trabajo y no ve un fichero versionado ya borrado— y `code_identity` deja fuera el `dirty=`: el árbol es content-addressable y ya contiene el contenido, así que el flag no añadía identidad y solo podía romperla. `head=` y `exclude=` siguen grabados como información. Caso `check_excluded_committed_does_not_lie()` en `test_snapshot.py`. `Baseline:` con el contrato de `v0.6.0`, el caso falla 4/4 en un repo limpio recién creado (`dirty=si` con la etapa, con el panel entero y con la aprobación; y al borrar un fichero versionado de dentro de la ruta excluida). `Reps:` 5/5 por variante por la CLI pública (`snapshot.py` sobre un repo vacío → `git status` vacío → `validate_stage.py --repo`): con el arreglo `dirty=no` 5/5; con el código anterior `dirty=si` 5/5. La varianza es cero. `Control:` un cambio real de código sigue marcando `dirty=si` 5/5, escribir dentro de la ruta excluida sigue sin ensuciar 5/5 y un `tree=` distinto sigue invalidando la pasada 5/5. `EVALUATION.md` S78.
+
 ## [0.6.0] - 2026-12-01
 
 ### Corregido

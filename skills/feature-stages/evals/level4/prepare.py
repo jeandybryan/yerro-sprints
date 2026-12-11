@@ -117,11 +117,17 @@ def tree_of(identity: str) -> str:
 
 
 def code_id(identity: str) -> str:
-    """La parte que el validador compara: `tree=` y `dirty=`, sin `head=`."""
-    match = re.search(r"tree=(\S+)\s+dirty=(\S+)", identity)
+    """La parte que el validador compara: `tree=`.
+
+    `head=`, `dirty=` y `exclude=` se graban, pero no son identidad: un commit
+    de documentos mueve `head`, el alta de otra etapa alarga `exclude=` y el
+    `dirty=` es un derivado del árbol (B-53). El arnés mide con la misma
+    regla que `snapshot.code_identity`.
+    """
+    match = re.search(r"tree=(\S+)", identity)
     if not match:
-        raise RuntimeError(f"identidad sin tree=/dirty=: {identity}")
-    return f"tree={match.group(1)} dirty={match.group(2)}"
+        raise RuntimeError(f"identidad sin tree=: {identity}")
+    return f"tree={match.group(1)}"
 
 
 def valid_stage(snapshot: Path, rel: str, snapshot_line: str | None = None) -> None:

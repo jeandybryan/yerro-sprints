@@ -185,14 +185,15 @@ def _force_remove(root: Path, env: dict[str, str], paths: list[str]) -> None:
 def identity(path: Path, excludes: tuple[Path, ...] = ()) -> str:
     """Identidad canónica del árbol de trabajo en `path`.
 
-    Con el árbol sucio la identidad es **el árbol de código**: el `tree=` y la
-    lista de exclusiones. El `head=` describe el commit desde el que se
-    empezó, no lo que se auditó: quien commitea la documentación de la etapa
-    —que está excluida— o el índice del panel cambia `head` sin cambiar una
-    línea del código auditado, y volver a auditar por eso pedía repetir una
-    pasada sobre el mismo árbol (fue lo que pasó con las pasadas 7 y 8 de las
-    etapas 07 y 08). Se graba igual para saber de dónde se partió, y el
-    validador no lo compara.
+    La identidad es **el `tree=`**, y solo él. Se graban además `head=`,
+    `dirty=` y `exclude=` como información de cómo se partió y se calculó,
+    pero ninguno entra en la comparación: el `head=` describe el commit desde
+    el que se empezó, no lo que se auditó —quien commitea la documentación de
+    la etapa, que está excluida, o el índice del panel lo mueve sin cambiar
+    una línea de código—; `exclude=` es la lista con la que se calculó y
+    crece al dar de alta otra etapa sin tocar el contenido; y `dirty=` es un
+    derivado del propio árbol, que ya es content-addressable (B-53). Se graba
+    igual para saber de dónde se partió, y el validador no lo compara.
     """
     if not path.exists():
         raise SnapshotError(f"{path} no existe")

@@ -5,17 +5,17 @@ Todos los cambios notables de este proyecto se documentan en este archivo.
 El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el proyecto adhiere a [Semantic Versioning](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Corregido
+
+- **El `README.md` fijaba `v0.6.0` con `v0.7.0` ya publicado.** El bloque de instalación es lo que se copia y pega, así que el tag viejo instalaba la versión vieja en los seis sitios donde aparecía (la instrucción, el comando `npx`, la nota de "versión vigente" y el pie con "última versión"), y `CONTRIBUTING.md` lo repetía en su instalación manual. Nada lo detectaba: publicar un release no miraba los documentos de guía. Ahora `validate_skill_evals.py` toma la versión vigente del `CHANGELOG.md` y contrasta con `README.md` y `CONTRIBUTING.md` las referencias que **fijan** tag —`#vX.Y.Z` dentro de un `skills add`, una ruta `/releases/tag/vX.Y.Z` y la línea "última versión"—; el changelog y las notas de release quedan fuera porque hablan de tags viejos a propósito. Caso `check_version_pins()` en `test_skill_evals.py`. `Baseline:` con `v0.7.1` publicado y el README en `v0.6.0`, el validador reportaba `README.md fija v0.6.0 y la versión vigente es v0.7.1` y lo mismo para `CONTRIBUTING.md`. `Control:` un README con `#v0.0.1` en el comando de instalación se detecta; una mención en prosa (```#v0.4.1``` contada en el changelog) no.
+
 ## [0.7.1] - 2026-12-14
 
 ### Corregido
 
 - **El catálogo de evaluaciones moría al correrlo desde una skill instalada.** `test_skill_evals.py` y `validate_skill_evals.py` derivan `REPO_ROOT` de la ruta del módulo (`parents[3]`). En el repositorio del paquete eso da su raíz; instalada en `.agents/skills/feature-stages/scripts/`, resuelve a `<consumidor>/.agents/`, así que buscaba `.github/workflows/validate.yml` y los documentos de mantenimiento (`AGENTS.md`, `CONTRIBUTING.md`, `GOVERNANCE.md`, `RELEASE_CHECKLIST.md`, `README.md`) en un árbol que no los tiene: `FileNotFoundError` en vez de comprobaciones, y después `ERROR: falta documento de mantenimiento AGENTS.md` permanente y sin arreglo desde el consumidor. El CI y esos documentos son del **repositorio del paquete**, no del consumidor, así que esas dos comprobaciones corren solo cuando el repo del paquete está ahí para ser comprobado. `workflow_errors()` y `document_name_errors()` siguen reportando la ruta ausente cuando se les pasa una; la guarda va en quien las lanza sin paquete que inspeccionar. En el repo del paquete nada cambia (24 comprobaciones); instalado pasan las 21 que no necesitan el repo del paquete. `Control:` con un workflow presente, olvidarse de una suite sigue dando `['el workflow no ejecuta test_tasks.py']` y una ruta sin workflow sigue dando `['falta el workflow /nope/validate.yml']`. Issue #10.
-
-## [Sin publicar]
-
-### Corregido
-
-- **Un repositorio limpio salía `dirty=si` si la exclusión caía sobre ficheros versionados.** `snapshot.py` calcula el `dirty=` comparando el árbol auditado con una línea base construida desde `HEAD`. La política de `audited_tree.py` se quitaba de los dos lados, pero una exclusión por argumento —el panel de una etapa o su carpeta, que se commitean— se quitaba **solo** del árbol (`_force_remove(root, env, by_argument)`) y no de `HEAD`: el árbol perdía los ficheros versionados que la línea base conservaba y `tree != comparable` marcaba `si` sin un solo cambio sin commitear. No es un caso exótico: cualquier exclusión sobre contenido versionado lo disparaba, y una pasada podía grabar `dirty=si` sobre un árbol idéntico al actual, de modo que el flag no describía el repositorio. Ahora la línea base pierde lo mismo que el árbol —recalculado sobre `HEAD`, porque `by_argument` sale del árbol de trabajo y no ve un fichero versionado ya borrado— y `code_identity` deja fuera el `dirty=`: el árbol es content-addressable y ya contiene el contenido, así que el flag no añadía identidad y solo podía romperla. `head=` y `exclude=` siguen grabados como información. Caso `check_excluded_committed_does_not_lie()` en `test_snapshot.py`. `Baseline:` con el contrato de `v0.6.0`, el caso falla 4/4 en un repo limpio recién creado (`dirty=si` con la etapa, con el panel entero y con la aprobación; y al borrar un fichero versionado de dentro de la ruta excluida). `Reps:` 5/5 por variante por la CLI pública (`snapshot.py` sobre un repo vacío → `git status` vacío → `validate_stage.py --repo`): con el arreglo `dirty=no` 5/5; con el código anterior `dirty=si` 5/5. La varianza es cero. `Control:` un cambio real de código sigue marcando `dirty=si` 5/5, escribir dentro de la ruta excluida sigue sin ensuciar 5/5 y un `tree=` distinto sigue invalidando la pasada 5/5. `EVALUATION.md` S78.
 
 ## [0.6.0] - 2026-12-01
 

@@ -18,14 +18,17 @@ sys.path.insert(0, str(HERE))
 
 from validate_skill_evals import (  # noqa: E402
     GATE_TOKENS,
+    REPO_ROOT,
     SCRIPTS,
     WORKFLOW,
+    changelog_version,
     closing_gate_errors,
     reconcile_errors,
     document_name_errors,
     gate_errors,
     level4_errors,
     markdown_reference_errors,
+    pin_errors,
     routing_errors,
     workflow_errors,
 )
@@ -205,6 +208,30 @@ def check_workflow() -> None:
         check(any("--strict" in item for item in reported), f"modo retirado no detectado: {reported}")
 
 
+def check_version_pins() -> None:
+    """El README instala por tag: si queda atrás, instala código viejo.
+
+    Pasó al publicar `v0.7.0`: el `README.md` seguía fijando `v0.6.0` en sus
+    seis referencias, así que el bloque de instalación que se copia y pega
+    bajaba la versión. La comprobación toma la versión vigente del
+    `CHANGELOG.md` y la contrasta con las referencias que **fijan** tag.
+    """
+    version = changelog_version(REPO_ROOT / "CHANGELOG.md")
+    check(bool(version), "no se pudo leer la versión vigente del CHANGELOG.md")
+    real = pin_errors([REPO_ROOT / "README.md", REPO_ROOT / "CONTRIBUTING.md"], version)
+    check(real == [], f"documentos con tag viejo: {real}")
+    with tempfile.TemporaryDirectory() as tmp:
+        stale = Path(tmp) / "README-viejo.md"
+        stale.write_text(
+            (REPO_ROOT / "README.md").read_text(encoding="utf-8").replace(
+                f"v{version}", "v0.0.1"
+            ),
+            encoding="utf-8",
+        )
+        reported = pin_errors([stale], version)
+        check(any("v0.0.1" in item for item in reported), f"tag viejo no detectado: {reported}")
+
+
 def check_level4() -> None:
     """El requisito del nivel 4 no puede quedar sin arnés ni sin rúbrica.
 
@@ -254,6 +281,8 @@ def main() -> int:
     check_broken_fixture_reference()
     check_document_names()
     check_workflow()
+    if (REPO_ROOT / "README.md").exists():
+        check_version_pins()
     check_level4()
     for error in errors:
         print(f"ERROR: {error}")

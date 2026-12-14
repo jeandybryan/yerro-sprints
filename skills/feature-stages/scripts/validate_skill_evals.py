@@ -97,6 +97,16 @@ GUIDE_DOCUMENTS = ("README.md", "CONTRIBUTING.md", "GOVERNANCE.md", "RELEASE_CHE
 # `NN`, `<` y `…` marcan un nombre de patrón (`TAREAS-delta-NN.md`), que no
 # designa ningún archivo y no se puede resolver.
 PLACEHOLDER = re.compile(r"NN|<|>|…|\*")
+# Referencias que **fijan** una versión en un documento de guía. El README
+# instala por tag y el mantenedor lo copia tal cual: si dice un tag viejo,
+# instala código viejo. Las menciones históricas (changelog, notas) no cuentan.
+_ANCHORED_PIN_RE = re.compile(r"(?:#|/releases/tag/)v(\d+\.\d+\.\d+)\b", re.I)
+# Solo cuenta un `#vX.Y.Z` dentro de un comando de instalación: el prosa que
+# cita `#v0.4.1` en el changelog cuenta una historia, no fija nada.
+_INSTALL_PIN_RE = re.compile(r"skills add[^\n]*?#v(\d+\.\d+\.\d+)", re.I)
+_RELEASE_LINK_RE = re.compile(r"/releases/tag/v(\d+\.\d+\.\d+)\b", re.I)
+# "Última versión: [`vX.Y.Z`]" — solo cuando el tag abre la línea del valor.
+_VERSION_LABEL_RE = re.compile(r"[ÚU]ltima versión:\s*\[?[`\[]*v(\d+\.\d+\.\d+)", re.I)
 
 # La CI es parte del contrato: si invoca un modo retirado o se olvida de una
 # suite, dice verde sobre algo que no ejecutó. Se deriva del módulo por la misma
@@ -148,6 +158,63 @@ def document_name_errors(markdown: Path, repo_root: Path) -> list[str]:
             continue
         errors.append(f"{markdown.name} nombra un documento inexistente: {token}")
     return errors
+
+CHANGELOG_VERSION_RE = re.compile(r"^##\s*\[(\d+\.\d+\.\d+)\]", re.M)
+
+
+def changelog_version(changelog: Path) -> str:
+    """Versión vigente: el `## [x.y.z]` más alto del changelog.
+
+    Es la fuente única del número de release que declaran los documentos de
+    guía. Se toma el máximo y no el primero del archivo: una sección
+    `## [Sin publicar]` o el orden en que se escribieron no dicen qué se
+    publicó ya, y el tag del README tiene que apuntar a algo publicado.
+    """
+    if not changelog.exists():
+        return ""
+    found = CHANGELOG_VERSION_RE.findall(changelog.read_text(encoding="utf-8"))
+    if not found:
+        return ""
+    return max(found, key=lambda value: tuple(int(part) for part in value.split(".")))
+
+
+def pin_errors(documents: list[Path], version: str) -> list[str]:
+    """Un documento de guía que fija un tag que ya no es el vigente.
+    El `README.md` es lo que se copia y pega, y su bloque de instalación fija
+    un tag: si el archivo dice `v0.6.0` cuando el release vigente es otro,
+    instala la versión vieja sin que nada avise. Pasó al publicar `v0.7.0`
+    —el README seguía en `v0.6.0`— y volvería a pasar en cada release. La
+    versión vigente es la del `CHANGELOG.md`; `CONTRIBUTING.md` también fija
+    el tag en su instalación manual.
+
+    Solo se comparan las referencias que **fijan** versión —`#vX.Y.Z`, una
+    ruta `/releases/tag/vX.Y.Z` o la palabra "versión" junto al tag—, no
+    cualquier mención histórica: el changelog y las notas de release hablan de
+    tags viejos a propósito.
+    """
+    if not version:
+        return []
+    errors: list[str] = []
+    for document in documents:
+        if not document.exists():
+            continue
+        # El changelog y las notas hablan de tags viejos a propósito: ahí una
+        # referencia vieja es historia, no una instalación que instale código viejo.
+        if document.name == "CHANGELOG.md":
+            continue
+        text = document.read_text(encoding="utf-8")
+        found = (
+            set(_INSTALL_PIN_RE.findall(text))
+            | set(_RELEASE_LINK_RE.findall(text))
+            | set(_VERSION_LABEL_RE.findall(text))
+        )
+        for number in sorted(found):
+            if number != version:
+                errors.append(
+                    f"{document.name} fija v{number} y la versión vigente es v{version}"
+                )
+    return errors
+
 
 def routing_errors(routes: list) -> list[str]:
     errors: list[str] = []
@@ -220,6 +287,13 @@ def main() -> int:
                 continue
             errors.extend(markdown_reference_errors(document, ROOT.parent, ROOT))
             errors.extend(document_name_errors(document, REPO_ROOT))
+        # El README se copia y pega: si fija un tag viejo, instala código viejo.
+        errors.extend(
+            pin_errors(
+                [REPO_ROOT / "README.md", REPO_ROOT / "CONTRIBUTING.md"],
+                changelog_version(REPO_ROOT / "CHANGELOG.md"),
+            )
+        )
     corpus = "\n".join(path.read_text() for path in [*markdown_files, *DOCUMENTS] if path.exists())
     errors.extend(gate_errors(corpus))
     for markdown in markdown_files:

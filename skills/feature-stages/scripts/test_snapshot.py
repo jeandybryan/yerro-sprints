@@ -191,6 +191,29 @@ def check_panel_index_excluded(repo: Path) -> None:
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "retira el módulo de prueba")
 
+    # Paneles ajenos: el árbol de una etapa no incluye el código ni los
+    # documentos de otro panel. Si los incluyera, medir una etapa histórica
+    # desde su nacimiento reclamaría meses de trabajo ajeno.
+    baseline = identity(panel / "01-export")
+    other = repo / "docs" / "other-panel"
+    (other / "01-x").mkdir(parents=True)
+    (other / "01-x" / "CONCILIACION.md").write_text("# otra etapa\n", encoding="utf-8")
+    (other / "lib.py").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "otro panel")
+    with_other = identity(panel / "01-export")
+    checked += 1
+    if code_identity(with_other) != code_identity(baseline):
+        fail("snapshot: un panel ajeno cambió el árbol auditado de la etapa")
+    (other / "lib.py").write_text("otra version\n", encoding="utf-8")
+    checked += 1
+    if code_identity(identity(panel / "01-export")) != code_identity(with_other):
+        fail("snapshot: el código de un panel ajeno movió el árbol auditado")
+    # El producto sí sigue contando: la exclusión no apaga el gate.
+    (other / "lib.py").unlink()
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "retira el panel ajeno")
+
 
 STAGE = """# Etapa 01 — snapshot
 
@@ -686,18 +709,18 @@ def check_validate(repo: Path) -> None:
     (repo / "colado.py").unlink()
 
     # B-27 con el trabajo commiteado: quien commitea antes de auditar deja
-    # `git diff HEAD` vacío. El alcance se mide desde el commit que abrió la
-    # etapa, así que lo commiteado sigue contando.
+    # `git diff HEAD` vacío. La base del alcance es el `head=` de la pasada
+    # grabada, así que lo commiteado **después** de esa pasada sigue contando.
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "abrir la etapa")
     (repo / "src.txt").write_text("tres\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "cumplir la tarea")
+    current = identity(repo, (Path("feature"), APPROVALS))
+    audit.write_text(AUDIT.format(snapshot=current), encoding="utf-8")
     (repo / "commitado.py").write_text("alcance nuevo\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "colar un archivo")
-    current = identity(repo, (Path("feature"), APPROVALS))
-    audit.write_text(AUDIT.format(snapshot=current), encoding="utf-8")
     checked += 1
     committed_scope = validate(stage, repo)
     if committed_scope.returncode == 0:

@@ -208,13 +208,18 @@ def main() -> int:
             errors.append(f"falta documento de skill {markdown}")
             continue
         errors.extend(markdown_reference_errors(markdown, ROOT.parent, ROOT))
-    for name in GUIDE_DOCUMENTS:
-        document = REPO_ROOT / name
-        if not document.exists():
-            errors.append(f"falta documento de mantenimiento {name}")
-            continue
-        errors.extend(markdown_reference_errors(document, ROOT.parent, ROOT))
-        errors.extend(document_name_errors(document, REPO_ROOT))
+    # Los documentos de mantenimiento son del repositorio del paquete, igual que
+    # el CI: `REPO_ROOT` solo los alcanza en el repo fuente. En el consumidor la
+    # skill vive en `.agents/skills/` y estos archivos son suyos, no del
+    # paquete; exigirlos convertía una skill instalada en un error permanente.
+    if any((REPO_ROOT / name).exists() for name in GUIDE_DOCUMENTS):
+        for name in GUIDE_DOCUMENTS:
+            document = REPO_ROOT / name
+            if not document.exists():
+                errors.append(f"falta documento de mantenimiento {name}")
+                continue
+            errors.extend(markdown_reference_errors(document, ROOT.parent, ROOT))
+            errors.extend(document_name_errors(document, REPO_ROOT))
     corpus = "\n".join(path.read_text() for path in [*markdown_files, *DOCUMENTS] if path.exists())
     errors.extend(gate_errors(corpus))
     for markdown in markdown_files:
@@ -223,7 +228,12 @@ def main() -> int:
                 f"{markdown.parent.name}/{markdown.name}: {error}"
                 for error in reconcile_errors(markdown.read_text())
             )
-    errors.extend(workflow_errors(WORKFLOW, SCRIPTS))
+    # El CI es del repositorio del paquete: en el consumidor la skill vive en
+    # `.agents/skills/` y `REPO_ROOT` resuelve a un árbol que nunca trae
+    # `.github/`. Ahí no hay workflow que comprobar, y exigirlo convertía una
+    # skill instalada en un error permanente.
+    if WORKFLOW.exists():
+        errors.extend(workflow_errors(WORKFLOW, SCRIPTS))
     errors.extend(level4_errors())
     audit_skill = ROOT.parent / "audit-stage" / "SKILL.md"
     if audit_skill.exists():

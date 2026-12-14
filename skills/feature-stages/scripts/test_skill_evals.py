@@ -178,7 +178,18 @@ def check_document_names() -> None:
         check(reported == [], f"un nombre de patrón no puede fallar: {reported}")
 
 def check_workflow() -> None:
-    """Un CI que se queda atrás no protege: dice verde sobre lo que no ejecutó."""
+    """Un CI que se queda atrás no protege: dice verde sobre lo que no ejecutó.
+
+    El CI es del **repositorio del paquete**, no del consumidor: la skill se
+    instala dentro de `.agents/skills/`, donde `.github/workflows/` no existe.
+    Ahí `REPO_ROOT` resuelve a un árbol cualquiera del consumidor y buscar el
+    workflow no dice nada de esta suite: sin guarda, correrla instalada moría
+    con `FileNotFoundError` en vez de comprobar el catálogo. `workflow_errors`
+    sigue reportando la falta cuando se le pasa una ruta: ahí es una pregunta
+    concreta, y la guarda va en quien la lanza sin workflow que comprobar.
+    """
+    if not WORKFLOW.exists():
+        return
     real = workflow_errors(WORKFLOW, SCRIPTS)
     check(real == [], f"workflow real: {real}")
     with tempfile.TemporaryDirectory() as tmp:

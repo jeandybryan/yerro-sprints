@@ -31,6 +31,7 @@ from diff_scope import ( # noqa: E402
     compare,
     declared_in,
     scope_base,
+    snapshot_head,
     stage_base,
     touched_files,
 )
@@ -1192,15 +1193,14 @@ def main() -> int:
                         "la etapa no está commiteada: el alcance solo ve lo que "
                         "sigue sin commitear, no lo que ya se commiteó"
                     )
-                touched = touched_files(
-                    root, scope_base(root, stage), (stage, DEFAULT_APPROVALS)
-                )
+                base = snapshot_head(recorded, root, stage)
+                touched = touched_files(root, base, (stage, DEFAULT_APPROVALS))
             except (ScopeError, SnapshotError) as error:
                 result.warnings.append(f"no se pudo comprobar el alcance del diff: {error}")
             else:
                 undeclared = compare(declared, touched)["undeclared"]
                 try:
-                    foreign = attribute(root, scope_base(root, stage), stage, undeclared)
+                    foreign = attribute(root, base, stage, undeclared)
                 except ScopeError:
                     foreign = {}
                 for path in undeclared:

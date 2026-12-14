@@ -329,6 +329,48 @@ PANEL_TASKS = """# Tareas
 """
 
 
+def check_foreign_panel_ignored() -> None:
+    """El código de otro panel no es alcance de esta etapa.
+
+    Medir una etapa histórica desde su nacimiento arrastraba el trabajo de
+    los paneles vecinos, que ninguna tarea suya podía declarar. El gate deja
+    de verlos, pero un archivo del producto sin declarar sigue bloqueando: la
+    exclusión no apaga el control.
+    """
+    global checked
+    repo = Path(tempfile.mkdtemp(prefix="yerro-diffscope-foreign-"))
+    try:
+        init_repo(repo)
+        other = repo / "docs" / "other-panel"
+        (other / "01-x").mkdir(parents=True)
+        (other / "01-x" / "CONCILIACION.md").write_text("# otra etapa\n", encoding="utf-8")
+        (other / "lib.py").write_text("base\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "abre la etapa")
+
+        (other / "lib.py").write_text("otra version\n", encoding="utf-8")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 0 or payload.get("undeclared"):
+            fail(
+                "diff_scope: un panel ajeno contó como alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+
+        (repo / "src" / "intruso.py").write_text("codigo\n", encoding="utf-8")
+        checked += 1
+        result = run(repo)
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        if result.returncode != 1 or payload.get("undeclared") != ["src/intruso.py"]:
+            fail(
+                "diff_scope: excluir paneles ajenos apagó el gate de alcance "
+                f"({result.returncode}, {payload.get('undeclared')})"
+            )
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+
+
 def check_panel_index_is_registry() -> None:
     """B-52/S76: el índice del panel no es alcance nuevo de la etapa.
 
@@ -1033,6 +1075,7 @@ def main() -> int:
         check_local_secrets_ignored(work)
         check_bytecode_ignored()
         check_tooling_ignored()
+        check_foreign_panel_ignored()
         check_panel_index_is_registry()
         check_undeclared(work)
         check_untracked(work)

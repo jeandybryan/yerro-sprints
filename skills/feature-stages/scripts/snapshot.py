@@ -66,7 +66,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # B-52: la política de qué no se audita vive en `audited_tree.py`, la misma
 # que usa `diff_scope.py`. Duplicarla aquí fue lo que dejó al diff
 # absolviendo rutas que el snapshot seguía contando en el `tree=`.
-from audited_tree import is_bytecode as _is_bytecode, is_excluded as _is_excluded, normalize as _normalize_path # noqa: E402
+from audited_tree import is_bytecode as _is_bytecode, is_excluded as _is_excluded, normalize as _normalize_path, panel_roots as _panel_roots # noqa: E402
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # Una carpeta de etapa dentro del panel: `07-agente-chat`, `01-export`.
@@ -162,6 +162,25 @@ def documentation(path: Path, excludes: tuple[Path, ...]) -> set[Path]:
     return found
 
 
+def foreign_panels(root: Path, path: Path, excludes: tuple[Path, ...]) -> tuple[str, ...]:
+    """Paneles ajenos al auditado, como rutas relativas a la raíz del repo.
+
+    El árbol de una etapa no incluye los documentos ni el código de los
+    paneles vecinos. Se resuelven por forma (`audited_tree.panel_roots`) y se
+    sacan por política, no con `--exclude`: no son una exclusión de este
+    repositorio y grabarlas en `exclude=` haría crecer la identidad con cada
+    panel nuevo.
+    """
+    own: set[Path] = set()
+    for item in (path, *excludes):
+        absolute = item if item.is_absolute() else root / item
+        panel = panel_of(absolute)
+        if panel is not None:
+            own.add(panel.resolve())
+    foreign = _panel_roots(root) - own
+    return tuple(sorted(_relative(root, item) for item in foreign))
+
+
 def _cached_paths(root: Path, env: dict[str, str]) -> list[str]:
     listed = _run(root, ["ls-files", "--cached", "-z"], env=env)
     if listed.returncode != 0:
@@ -207,6 +226,7 @@ def identity(path: Path, excludes: tuple[Path, ...] = ()) -> str:
     # resuelven desde la raíz para no depender del directorio actual: la
     # exclusión se compara después como ruta relativa al repositorio.
     local = tuple(item if item.is_absolute() else root / item for item in excludes)
+    foreign = foreign_panels(root, path, local)
     panels = documentation(path, local)
     # Una exclusión que el panel ya cubre es ruido: la etapa auditada y su
     # índice forman parte del panel excluido.
@@ -239,7 +259,7 @@ def identity(path: Path, excludes: tuple[Path, ...] = ()) -> str:
         return [
             item
             for item in _cached_paths(root, env)
-            if _is_excluded(_normalize_path(item), root)
+            if _is_excluded(_normalize_path(item), root, foreign)
         ]
 
     # El `dirty=` compara el árbol auditado con HEAD. Lo que la política saca

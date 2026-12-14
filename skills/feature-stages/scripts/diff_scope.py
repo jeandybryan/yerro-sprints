@@ -62,12 +62,16 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from snapshot import SnapshotError, _run, repo_root, STAGE_DIR_RE # noqa: E402
+from snapshot import SnapshotError, _run, repo_root, STAGE_DIR_RE, panel_of # noqa: E402
 from next_step import audit_verdict, normalize as normalize_index, parse_index # noqa: E402
 # B-52: la política de qué no se audita vive en un solo módulo. Duplicarla
 # aquí y en `snapshot.py` fue lo que dejó al diff y al snapshot hablando de
 # árboles distintos.
-from audited_tree import is_excluded as _is_excluded, normalize as _normalize # noqa: E402
+from audited_tree import ( # noqa: E402
+    is_excluded as _is_excluded,
+    normalize as _normalize,
+    panel_roots,
+)
 
 # Una tarea empieza por `- [ ] T1` / `- [x] T1` / `- [ ] D1-T1`; su cuerpo
 # llega hasta la tarea siguiente. Mismo patrón que `validate_stage.py`.
@@ -144,6 +148,23 @@ def declared_in(stage: Path) -> dict[str, list[str]]:
             declared.setdefault(task_id, files)
     return declared
 
+def foreign_panels(root: Path, excludes: tuple[Path, ...]) -> tuple[str, ...]:
+    """Paneles ajenos al auditado, como prefijos relativos a la raíz.
+
+    El panel auditado se reconoce por la etapa que se pasa en `excludes`; los
+    demás son árbol ajeno y no se reclaman como alcance nuevo. La lista se
+    resuelve por forma (`audited_tree.panel_roots`), no por el nombre de un
+    consumidor.
+    """
+    own: set[Path] = set()
+    for item in excludes:
+        absolute = item if item.is_absolute() else root / item
+        panel = panel_of(absolute)
+        if panel is not None:
+            own.add(panel.resolve())
+    return tuple(sorted(_relative_safe(root, item) for item in (panel_roots(root) - own)))
+
+
 def touched_files(root: Path, base: str, excludes: tuple[Path, ...] = ()) -> list[str]:
     """Rutas que git ve cambiadas respecto de `base`, sin las de evidencia."""
     # `git diff` con `--no-index` no sirve aquí: se compara contra un ref.
@@ -164,10 +185,11 @@ def touched_files(root: Path, base: str, excludes: tuple[Path, ...] = ()) -> lis
     changed.update(item for item in untracked.stdout.split("\0") if item)
 
     excluded = {_normalize(_relative_safe(root, item)) for item in excludes}
+    foreign = foreign_panels(root, excludes)
     kept: list[str] = []
     for item in changed:
         normalized = _normalize(item)
-        if _is_excluded(normalized, root):
+        if _is_excluded(normalized, root, foreign):
             continue
         if any(normalized.startswith(prefix) for prefix in excluded if prefix):
             continue
@@ -228,6 +250,27 @@ def scope_base(root: Path, stage: Path, explicit: str | None = None) -> str:
     if explicit is not None:
         return explicit
     return stage_base(root, stage) or "HEAD"
+
+
+def snapshot_head(recorded: str | None, root: Path, stage: Path) -> str:
+    """Base del alcance: el `head=` de la pasada vigente, o la apertura.
+
+    B-27 mide el diff desde el nacimiento de la etapa. Para una etapa que ya
+    auditó un árbol, medir desde ese nacimiento arrastra meses de trabajo que
+    la pasada vigente no volvió a medir: el alcance se vuelve un falso
+    positivo de cientos de rutas ajenas. Anclar al `head=` grabado en la
+    pasada conserva el gate para lo que cambie **después** de ese árbol, que
+    es lo que una reauditoría puede juzgar. Sin `head=` utilizable se cae a
+    la apertura de la etapa, como antes.
+    """
+    if recorded:
+        match = re.search(r"\bhead=([0-9a-f]{7,64})\b", recorded, re.I)
+        if match:
+            sha = match.group(1)
+            exists = _run(root, ["cat-file", "-e", f"{sha}^{{commit}}"])
+            if exists.returncode == 0:
+                return sha
+    return scope_base(root, stage)
 
 
 def compare(declared: dict[str, list[str]], touched: list[str]) -> dict[str, list[str]]:

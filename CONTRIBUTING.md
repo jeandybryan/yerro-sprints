@@ -102,7 +102,7 @@ exentas.
 Copia el árbol de un tag al directorio de skills del host:
 
 ```bash
-npx skills add 'jeandybryan/yerro-sprints#v0.6.0' \
+npx skills add 'jeandybryan/yerro-sprints#v0.7.1' \
   --skill '*' \
   --agent cursor \
   --copy \

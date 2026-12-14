@@ -185,14 +185,15 @@ def _force_remove(root: Path, env: dict[str, str], paths: list[str]) -> None:
 def identity(path: Path, excludes: tuple[Path, ...] = ()) -> str:
     """Identidad canónica del árbol de trabajo en `path`.
 
-    Con el árbol sucio la identidad es **el árbol de código**: el `tree=` y la
-    lista de exclusiones. El `head=` describe el commit desde el que se
-    empezó, no lo que se auditó: quien commitea la documentación de la etapa
-    —que está excluida— o el índice del panel cambia `head` sin cambiar una
-    línea del código auditado, y volver a auditar por eso pedía repetir una
-    pasada sobre el mismo árbol (fue lo que pasó con las pasadas 7 y 8 de las
-    etapas 07 y 08). Se graba igual para saber de dónde se partió, y el
-    validador no lo compara.
+    La identidad es **el `tree=`**, y solo él. Se graban además `head=`,
+    `dirty=` y `exclude=` como información de cómo se partió y se calculó,
+    pero ninguno entra en la comparación: el `head=` describe el commit desde
+    el que se empezó, no lo que se auditó —quien commitea la documentación de
+    la etapa, que está excluida, o el índice del panel lo mueve sin cambiar
+    una línea de código—; `exclude=` es la lista con la que se calculó y
+    crece al dar de alta otra etapa sin tocar el contenido; y `dirty=` es un
+    derivado del propio árbol, que ya es content-addressable (B-53). Se graba
+    igual para saber de dónde se partió, y el validador no lo compara.
     """
     if not path.exists():
         raise SnapshotError(f"{path} no existe")
@@ -269,11 +270,27 @@ def identity(path: Path, excludes: tuple[Path, ...] = ()) -> str:
         if written.returncode != 0:
             raise SnapshotError(f"git write-tree falló: {written.stderr.strip()}")
         tree = written.stdout.strip()
-        if head_excluded:
+        if head_excluded or relative_excludes:
             reread = _run(root, ["read-tree", head_sha], env=env)
             if reread.returncode != 0:
                 raise SnapshotError(f"git read-tree falló: {reread.stderr.strip()}")
             _force_remove(root, env, head_excluded)
+            # B-53: la línea base tiene que perder lo mismo que el árbol. Una
+            # exclusión por argumento que cae sobre ficheros versionados —el
+            # panel de una etapa o su carpeta, que se commitean— los quitaba
+            # del árbol y no de HEAD, y `dirty=` decía `si` en un repo limpio.
+            # Se recalcula sobre HEAD en vez de reusar `by_argument`: esa lista
+            # sale del árbol de trabajo y no ve un fichero versionado ya
+            # borrado, que en HEAD sigue existiendo.
+            if relative_excludes:
+                listed_head = _run(
+                    root, ["ls-files", "--cached", "-z", "--", *relative_excludes], env=env
+                )
+                if listed_head.returncode != 0:
+                    raise SnapshotError(f"git ls-files falló: {listed_head.stderr.strip()}")
+                _force_remove(
+                    root, env, [item for item in listed_head.stdout.split("\0") if item]
+                )
             baseline = _run(root, ["write-tree"], env=env)
             if baseline.returncode != 0:
                 raise SnapshotError(f"git write-tree falló: {baseline.stderr.strip()}")
@@ -292,17 +309,21 @@ def identity(path: Path, excludes: tuple[Path, ...] = ()) -> str:
 def code_identity(value: str) -> str:
     """La parte de la identidad que describe el código auditado: el árbol.
 
-    `tree=` (y el `dirty=` que se deriva de él). No entra `head=`, que es el
-    commit desde el que se partió, ni `exclude=`, que es la lista con la que
-    se calculó: el árbol es content-addressable, así que dos listas distintas
-    que dejen el mismo contenido son la misma identidad. Comparar la lista
-    hacía que dar de alta la etapa 03 invalidara la pasada de la 01 —el
+    Solo `tree=`. No entra `dirty=`: el árbol es content-addressable y ya
+    contiene todo el contenido auditado, así que el flag no añade identidad;
+    solo podía romperla. B-53: un `dirty=` grabado con el cálculo viejo —que
+    marcaba `si` sobre un repo limpio cuando la exclusión tocaba ficheros
+    versionados— invalidaba en el validador una pasada que auditó exactamente
+    el mismo árbol. Tampoco entra `head=`, que es el commit desde el que se
+    partió, ni `exclude=`, que es la lista con la que se calculó: dos listas
+    distintas que dejen el mismo contenido son la misma identidad. Comparar la
+    lista hacía que dar de alta la etapa 03 invalidara la pasada de la 01 —el
     `exclude=` crece con una carpeta y el árbol no cambia—.
     """
     parts = SNAPSHOT_VALUE_RE.search(value.strip())
     if not parts:
         return value.strip().lower()
-    return " ".join(parts.group(name).lower() for name in ("tree", "dirty"))
+    return " ".join(parts.group(name).lower() for name in ("tree",))
 
 
 TREE_RE = re.compile(r"tree=(?P<tree>[0-9a-f]{4,64})")

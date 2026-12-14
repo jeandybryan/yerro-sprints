@@ -1132,6 +1132,74 @@ def check_missing_approval_exclusion(repo: Path) -> None:
     if closed.returncode != 0:
         fail(f"validate --repo: rechazó el snapshot con la exclusión correcta: {closed.stdout}")
 
+def check_excluded_committed_does_not_lie(repo: Path) -> None:
+    """B-53: una exclusión sobre ficheros versionados no puede marcar `dirty=`.
+
+    La línea base del `dirty=` se construía desde HEAD quitando solo lo que
+    saca la política. Una exclusión por argumento —el panel de una etapa o su
+    carpeta, que se commitean— se quitaba del árbol y no de HEAD, así que un
+    repositorio limpio salía `dirty=si`. El `tree=` era correcto: solo mentía
+    el flag, y porque mentía, el validador rechazaba después una pasada que
+    había auditado exactamente el mismo árbol.
+    """
+    global checked
+    panel = repo / "docs" / "panel"
+    stage = panel / "01-uno"
+    (stage).mkdir(parents=True)
+    (stage / "AUDIT.md").write_text("pasada 1\n", encoding="utf-8")
+    (stage / "EVIDENCIA.md").write_text("evidencia\n", encoding="utf-8")
+    (panel / "README.md").write_text("| etapa | estado |\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "panel")
+    clean = git(repo, "status", "--porcelain")
+    if clean.stdout.strip():
+        fail(f"snapshot: la fixture no arranca limpia: {clean.stdout!r}")
+
+    # El repo está limpio: ningún `dirty=si` es defendible, con o sin exclusión.
+    for label, excludes in (
+        ("solo la etapa", (stage,)),
+        ("el panel entero", (panel,)),
+        ("etapa y aprobación", (stage, APPROVALS)),
+    ):
+        value = identity(repo, excludes)
+        checked += 1
+        if "dirty=si" in value:
+            fail(f"snapshot: repo limpio con exclusión versionada marcado como sucio ({label}): {value!r}")
+
+    # Un fichero versionado borrado dentro de la ruta excluida tampoco ensucia:
+    # en HEAD sigue existiendo, que es justo lo que el árbol ya no tiene.
+    (stage / "VIEJO.md").write_text("viejo\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "viejo")
+    (stage / "VIEJO.md").unlink()
+    value = identity(repo, (stage,))
+    checked += 1
+    if "dirty=si" in value:
+        fail(f"snapshot: borrar un fichero excluido ensució la identidad: {value!r}")
+
+    # Y la suciedad real sigue contando: la simetría no ciega el flag.
+    (repo / "src.txt").write_text("sucio\n", encoding="utf-8")
+    dirty = identity(repo, (stage,))
+    checked += 1
+    if "dirty=si" not in dirty:
+        fail(f"snapshot: un cambio real de código no marcó dirty=si: {dirty!r}")
+    (repo / "src.txt").write_text("uno\n", encoding="utf-8")
+
+    # B-53: la identidad es el árbol. Un `dirty=` grabado por el cálculo viejo
+    # no puede rechazar una pasada que auditó el mismo `tree=`.
+    stage_value = identity(stage, ()).replace("dirty=no", "dirty=si")
+    current = identity(repo, (stage, APPROVALS))
+    checked += 1
+    if tree_of(stage_value) != tree_of(current):
+        fail("snapshot: la fixture no comparte árbol; no prueba lo que dice probar")
+    checked += 1
+    if not same_identity(stage_value, current):
+        fail(
+            "validate: un `dirty=` viejo sobre el mismo árbol invalidó la pasada "
+            f"({stage_value!r} → {current!r})"
+        )
+
+
 def check_audited_risk_raises_signature(repo: Path) -> None:
     """S71: una pasada que sube el riesgo exige la firma del árbol.
 
@@ -1203,6 +1271,10 @@ def main() -> int:
         sin_exclusion.mkdir()
         init_repo(sin_exclusion)
         check_missing_approval_exclusion(sin_exclusion)
+        limpio = Path(raw) / "limpio"
+        limpio.mkdir()
+        init_repo(limpio)
+        check_excluded_committed_does_not_lie(limpio)
         check_bytecode_ignored()
         check_tooling_ignored()
     for error in errors:

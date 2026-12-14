@@ -498,7 +498,38 @@ solo_cableado = (
 )
 checked += 1
 if not validate_stage.risk_evidence_gaps("alto", solo_cableado):
-    fail("risk_evidence_gaps: aceptó un ledger sin mutante de conducta rojo")
+        fail("risk_evidence_gaps: aceptó un ledger sin mutante de conducta rojo")
+
+# El fondo se juzga sobre la pasada vigente, no sobre la historia. Una
+# pasada 7 midió un mutante superviviente; el delta 06 lo mató y la pasada 8
+# lo deja en rojo. Leer el ledger entero deja el bloqueo para siempre aunque
+# el árbol vigente lo demuestre: la fila vieja sigue en el archivo.
+historia = (
+    "## Pasada 7 — 2026-12-03\n"
+    "| E-64 | CA-08 | pytest | mutante: ancla → y2 | verde |\n"
+    "**Veredicto:** no coincide\n"
+    "\n"
+    "## Pasada 8 — 2026-12-03\n"
+    "| E-71 | CA-08 | node --test test-roi-utils.js | mutante: ancla → y2/h → rojo |\n"
+    "| E-72 | CA-01 | pytest | caso límite: ancla cortada en el borde | — |\n"
+    "**Veredicto:** coincide\n"
+)
+checked += 1
+gaps = validate_stage.risk_evidence_gaps("alto", historia)
+if gaps:
+    fail(f"risk_evidence_gaps: la pasada vigente no absolvió su propio ledger ({gaps})")
+
+# Control 1: la misma historia, pero la pasada vigente solo repite el verde.
+sigue_verde = historia.replace("mutante: ancla → y2/h → rojo", "mutante: ancla → y2/h → verde")
+checked += 1
+if not any("verde" in gap.lower() for gap in validate_stage.risk_evidence_gaps("alto", sigue_verde)):
+    fail("risk_evidence_gaps: absolvió un verde que la pasada vigente sigue declarando")
+
+# Control 2: una pasada vigente sin ninguna fila E-NN no hereda el rojo viejo.
+sin_filas = historia.split("## Pasada 8")[0] + "## Pasada 8 — 2026-12-03\n**Veredicto:** coincide\n"
+checked += 1
+if not validate_stage.risk_evidence_gaps("alto", sin_filas):
+    fail("risk_evidence_gaps: heredó el mutante rojo de una pasada anterior")
 
 # Una última pasada `no coincide` sin snapshot no puede comparar el árbol
 # actual: avisa, no falla. (El caso estaba indentado dentro del `if` del

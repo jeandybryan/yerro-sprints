@@ -5,6 +5,12 @@ Todos los cambios notables de este proyecto se documentan en este archivo.
 El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el proyecto adhiere a [Semantic Versioning](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Corregido
+
+- **El fondo de riesgo se juzgaba sobre el ledger completo, no sobre la pasada vigente.** `risk_evidence_gaps()` leía todas las filas E-NN del `AUDIT.md`. El ledger conserva la historia: el mutante superviviente que una pasada anterior midió y el delta siguiente corrigió sigue escrito en la pasada vieja, así que el bloqueo no se iba nunca aunque el árbol vigente lo demostrara. Y al revés, en una etapa con dos cierres la primera `coincide` —escrita antes de que el contrato pidiera snapshot— se seguía juzgando. Ahora `current_ledger_rows()` toma solo las filas de la pasada que decide (`authoritative_pass`, el mismo criterio que `recorded_snapshot()` y `evidence.py verify`) y el cierre exige snapshot y riesgo a la última `coincide`, no a todas. Caso `risk_evidence_gaps` sobre una historia de dos pasadas en `test_next_step.py`, con dos controles: un verde repetido por la pasada vigente sigue bloqueando, y una pasada vigente sin filas no hereda el rojo viejo. `Baseline:` con el código anterior, la historia de dos pasadas devuelve `riesgo alto: una prueba de mutación no declara el resultado observado` por la fila de la pasada 7. `Reps:` 5/5 por variante. `Control:` con el arreglo no devuelve gaps 5/5.
+
 ## [0.7.2] - 2026-12-14
 
 ### Corregido

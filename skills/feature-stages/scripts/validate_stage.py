@@ -567,6 +567,26 @@ def mutation_verdicts(ledger: str) -> list[str]:
     return verdicts
 
 
+def current_ledger_rows(audit: str) -> list[str]:
+    """Filas E-NN de la pasada que decide, no de las anteriores.
+
+    La sensibilidad y el mutante observado juzgan el árbol vigente: la
+    pasada que lo auditó. El ledger completo conserva la historia —el
+    mutante superviviente que una pasada anterior midió y el delta siguiente
+    corrigió—, y leerlo entero deja el bloqueo para siempre: la fila vieja
+    sigue allí aunque la nueva la sustituya. Es el mismo criterio que
+    `recorded_snapshot()` y `evidence.py verify`, que ya toman la última
+    pasada. Sin encabezados `## Pasada` el documento entero es la pasada.
+    """
+    passes = AUDIT_PASS_RE.findall(audit)
+    if not passes:
+        return ledger_rows(audit)
+    # Una nota final sin `**Veredicto:**` no decide: la pasada vigente es la
+    # última que sí lo declara, la misma que fija el snapshot (`authoritative_pass`).
+    index = authoritative_pass(passes)
+    return ledger_rows(passes[index] if index is not None else passes[-1])
+
+
 def risk_evidence_gaps(risk: str, audit: str) -> list[str]:
     """Lo que el nivel de riesgo exige en el ledger y todavía no está.
 
@@ -583,7 +603,7 @@ def risk_evidence_gaps(risk: str, audit: str) -> list[str]:
     if not risk or not audit.strip():
         return []
     gaps: list[str] = []
-    ledger = "\n".join(ledger_rows(audit))
+    ledger = "\n".join(current_ledger_rows(audit))
     text = ledger.lower()
     if risk in ("medio", "alto") and not (
         "límite" in text or "limite" in text or "negativo" in text
@@ -1116,7 +1136,13 @@ def main() -> int:
         else ""
     )
 
-    for body in coincide_passes:
+    # El snapshot y el riesgo se exigen a la pasada que **cierra**, no a todas
+    # las `coincide` de la historia. Una etapa con dos cierres (uno `parcial
+    # coincide` y su cierre) conserva en el archivo la primera pasada, que no
+    # declaraba snapshot porque el contrato aún no lo pedía; volver a exigírselo
+    # bloqueaba el cierre para siempre igual que el mutante viejo. La última
+    # `coincide` es la que fija el árbol y la que se compara con `--repo`.
+    for body in coincide_passes[-1:]:
         valid_snapshots = [
             value
             for value in (snapshot_value(item) for item in SNAPSHOT_RE.findall(body))

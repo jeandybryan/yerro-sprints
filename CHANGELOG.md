@@ -5,6 +5,12 @@ Todos los cambios notables de este proyecto se documentan en este archivo.
 El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el proyecto adhiere a [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.7.1] - 2026-12-14
+
+### Corregido
+
+- **El catálogo de evaluaciones moría al correrlo desde una skill instalada.** `test_skill_evals.py` y `validate_skill_evals.py` derivan `REPO_ROOT` de la ruta del módulo (`parents[3]`). En el repositorio del paquete eso da su raíz; instalada en `.agents/skills/feature-stages/scripts/`, resuelve a `<consumidor>/.agents/`, así que buscaba `.github/workflows/validate.yml` y los documentos de mantenimiento (`AGENTS.md`, `CONTRIBUTING.md`, `GOVERNANCE.md`, `RELEASE_CHECKLIST.md`, `README.md`) en un árbol que no los tiene: `FileNotFoundError` en vez de comprobaciones, y después `ERROR: falta documento de mantenimiento AGENTS.md` permanente y sin arreglo desde el consumidor. El CI y esos documentos son del **repositorio del paquete**, no del consumidor, así que esas dos comprobaciones corren solo cuando el repo del paquete está ahí para ser comprobado. `workflow_errors()` y `document_name_errors()` siguen reportando la ruta ausente cuando se les pasa una; la guarda va en quien las lanza sin paquete que inspeccionar. En el repo del paquete nada cambia (24 comprobaciones); instalado pasan las 21 que no necesitan el repo del paquete. `Control:` con un workflow presente, olvidarse de una suite sigue dando `['el workflow no ejecuta test_tasks.py']` y una ruta sin workflow sigue dando `['falta el workflow /nope/validate.yml']`. Issue #10.
+
 ## [Sin publicar]
 
 ### Corregido
